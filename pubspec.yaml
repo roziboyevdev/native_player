@@ -1,0 +1,36 @@
+name: native_player
+description: >-
+  A video player on AVPlayer (iOS) and Media3 ExoPlayer (Android) with seamless
+  picture-in-picture and background playback that you can switch on and off.
+version: 0.1.0
+repository: https://github.com/roziboyevdev/native_player
+issue_tracker: https://github.com/roziboyevdev/native_player/issues
+
+topics:
+  - video
+  - video-player
+  - picture-in-picture
+  - background-audio
+  - media
+
+environment:
+  sdk: ^3.13.0
+  flutter: ">=3.47.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: dev.roziboyev.native_player
+        pluginClass: NativePlayerPlugin
+      ios:
+        pluginClass: NativePlayerPlugin
