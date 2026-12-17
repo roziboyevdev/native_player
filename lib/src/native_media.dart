@@ -59,6 +59,7 @@ class NativeMediaMetadata {
 /// );
 /// NativeMedia.file('/storage/emulated/0/Movies/clip.mp4');
 /// NativeMedia.asset('assets/intro.mp4');
+/// NativeMedia.youtube('https://youtu.be/aqz-KE-bpKQ');
 /// ```
 @immutable
 class NativeMedia {
@@ -75,7 +76,8 @@ class NativeMedia {
     this.metadata,
   }) : uri = url,
        _kind = _Kind.network,
-       package = null;
+       package = null,
+       maxHeight = null;
 
   /// A media stored on the device at the absolute [path].
   const NativeMedia.file(String path, {this.metadata})
@@ -83,7 +85,8 @@ class NativeMedia {
       _kind = _Kind.file,
       audioUrl = null,
       headers = const {},
-      package = null;
+      package = null,
+      maxHeight = null;
 
   /// A media bundled with the app as a Flutter asset. [package] is the
   /// package that declares the asset, when it is not the app itself.
@@ -91,7 +94,34 @@ class NativeMedia {
     : uri = name,
       _kind = _Kind.asset,
       audioUrl = null,
-      headers = const {};
+      headers = const {},
+      maxHeight = null;
+
+  /// A YouTube video, played by the platform's own player: there is no web
+  /// view, so picture-in-picture, background playback, your own controls and
+  /// everything else work as with any other media.
+  ///
+  /// [video] is the id of the video (`aqz-KE-bpKQ`) or any link to it:
+  /// `youtu.be/…`, `youtube.com/watch?v=…`, `/shorts/…`, `/live/…`,
+  /// `/embed/…`.
+  ///
+  /// The picture is never larger than [maxHeight] (720 means 1280×720, or
+  /// 720×1280 for a vertical video). Without [metadata], the title, channel
+  /// and thumbnail of the video are shown in the system's media controls.
+  ///
+  /// YouTube sometimes refuses to hand a video out to anything but its own
+  /// player. The player then fails with a `NativePlayerError` whose
+  /// `isYoutube` is true; see the README for what to do then.
+  const NativeMedia.youtube(
+    String video, {
+    int this.maxHeight = 1080,
+    this.metadata,
+  }) : assert(maxHeight > 0, 'maxHeight must be positive'),
+       uri = video,
+       _kind = _Kind.youtube,
+       audioUrl = null,
+       headers = const {},
+       package = null;
 
   final _Kind _kind;
 
@@ -106,6 +136,12 @@ class NativeMedia {
 
   /// The package that declares an asset media.
   final String? package;
+
+  /// The largest picture height of a YouTube media; null for the others.
+  final int? maxHeight;
+
+  /// Whether this is a [NativeMedia.youtube].
+  bool get isYoutube => _kind == _Kind.youtube;
 
   /// How the media is described in the system's media controls.
   final NativeMediaMetadata? metadata;
@@ -127,14 +163,16 @@ class NativeMedia {
       other.uri == uri &&
       other.audioUrl == audioUrl &&
       other.package == package &&
+      other.maxHeight == maxHeight &&
       other.metadata == metadata &&
       mapEquals(other.headers, headers);
 
   @override
-  int get hashCode => Object.hash(_kind, uri, audioUrl, package, metadata);
+  int get hashCode =>
+      Object.hash(_kind, uri, audioUrl, package, maxHeight, metadata);
 
   @override
   String toString() => 'NativeMedia.${_kind.name}($uri)';
 }
 
-enum _Kind { network, file, asset }
+enum _Kind { network, file, asset, youtube }

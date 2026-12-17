@@ -17,3 +17,4 @@ export 'src/native_player_controls.dart';
 export 'src/native_player_event.dart';
 export 'src/native_player_value.dart';
 export 'src/native_player_view.dart';
+export 'src/native_youtube.dart';

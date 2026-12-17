@@ -31,6 +31,22 @@ class NativePlayerError {
   /// A description meant for logs, not for end users.
   final String message;
 
+  /// [code] when a YouTube video does not exist, is private or may not be
+  /// played outside YouTube. No other player can show it either.
+  static const youtubeUnavailable = 'youtube_unavailable';
+
+  /// [code] when YouTube refused to hand the video out to this device or
+  /// network, or the streams it handed out could not be played. YouTube's
+  /// own embedded player may still be able to show the video.
+  static const youtubeBlocked = 'youtube_blocked';
+
+  /// [code] when YouTube could not be reached.
+  static const youtubeNetwork = 'youtube_network';
+
+  /// Whether a `NativeMedia.youtube` failed for a reason that is YouTube's,
+  /// not the player's.
+  bool get isYoutube => code.startsWith('youtube_');
+
   @override
   bool operator ==(Object other) =>
       other is NativePlayerError &&

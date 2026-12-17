@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:native_player/native_player.dart';
 
+import 'youtube_embed.dart';
+
 void main() => runApp(const ExampleApp());
 
 /// The media the example plays, in order.
@@ -25,6 +27,16 @@ const playlist = [
     'https://flutter.github.io/assets-for-api-docs/assets/videos/bee.mp4',
     metadata: NativeMediaMetadata(title: 'Bee', artist: 'Flutter'),
   ),
+  // YouTube, played by the same native player: no web view.
+  NativeMedia.youtube(
+    'https://youtu.be/aqz-KE-bpKQ',
+    metadata: NativeMediaMetadata(
+      title: 'Big Buck Bunny (YouTube)',
+      artist: 'Blender',
+    ),
+  ),
+  // A short one, with the title and channel YouTube gives it.
+  NativeMedia.youtube('https://www.youtube.com/watch?v=jNQXAC9IVRw'),
 ];
 
 class ExampleApp extends StatelessWidget {
@@ -95,6 +107,19 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
+  /// YouTube's embedded player in a web view, for a YouTube video that the
+  /// native player could not get (YouTube refused this device or network).
+  /// The last resort: null whenever the native player can do the job.
+  Widget? _embed(NativePlayerValue value) {
+    final media = playlist[_index];
+    final error = value.error;
+    if (!media.isYoutube || error == null || !error.isYoutube) return null;
+    // Without a connection the embedded player has nothing to show either.
+    if (error.code == NativePlayerError.youtubeNetwork) return null;
+    final id = NativeYoutube.videoId(media.uri);
+    return id == null ? null : YoutubeEmbed(key: ValueKey(id), videoId: id);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -105,7 +130,9 @@ class _PlayerPageState extends State<PlayerPage> {
           children: [
             AspectRatio(
               aspectRatio: value.aspectRatio,
-              child: NativePlayerView(player: _player, controls: true),
+              child:
+                  _embed(value) ??
+                  NativePlayerView(player: _player, controls: true),
             ),
             SwitchListTile(
               key: const ValueKey('background'),

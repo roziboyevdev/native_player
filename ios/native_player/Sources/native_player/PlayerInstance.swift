@@ -186,7 +186,8 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
       Task { [weak self] in
         let result: Result<AVPlayerItem, Error>
         do {
-          result = .success(try await PlayerInstance.merge(video: video, audio: audio))
+          result = .success(
+            try await PlayerInstance.merge(video: video, audio: audio, headers: headers))
         } catch {
           result = .failure(error)
         }
@@ -348,10 +349,13 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
   }
 
   /// Joins a video-only stream with its audio stream into one item.
-  private static func merge(video: AVURLAsset, audio: AVURLAsset) async throws -> AVPlayerItem {
+  private static func merge(
+    video: AVURLAsset, audio: AVURLAsset, headers: [String: String]
+  ) async throws -> AVPlayerItem {
     async let videoTracks = video.loadTracks(withMediaType: .video)
     async let audioTracks = audio.loadTracks(withMediaType: .audio)
-    let duration = try await video.load(.duration)
+    async let audioLength = length(of: audio, headers: headers)
+    let duration = try await length(of: video, headers: headers)
     guard let videoTrack = try await videoTracks.first else {
       throw NSError(
         domain: "native_player", code: 1,
@@ -365,7 +369,7 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
     target?.preferredTransform = try await videoTrack.load(.preferredTransform)
 
     if let audioTrack = try await audioTracks.first {
-      let audioDuration = try await audio.load(.duration)
+      let audioDuration = try await audioLength
       let sound = composition.addMutableTrack(
         withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
       try sound?.insertTimeRange(
@@ -375,7 +379,23 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
     return AVPlayerItem(asset: composition)
   }
 
+  /// How long `asset` really plays. AVFoundation counts a fragmented MP4
+  /// that states its duration up front twice; see `MovieHeader`.
+  private static func length(of asset: AVURLAsset, headers: [String: String]) async throws -> CMTime {
+    let reported = try await asset.load(.duration)
+    guard reported.isNumeric, try await asset.load(.containsFragments),
+      let declared = await MovieHeader.fragmentedDuration(of: asset.url, headers: headers),
+      // Only when the reported figure is clearly inflated.
+      reported.seconds > declared.seconds * 1.5
+    else { return reported }
+    return declared
+  }
+
   private func attach(_ item: AVPlayerItem) {
+    // The largest picture wanted, by its long side; adaptive streams only.
+    if let side = (media?["maxResolution"] as? NSNumber)?.doubleValue, side > 0 {
+      item.preferredMaximumResolution = CGSize(width: side, height: side)
+    }
     itemObservations = [
       item.observe(\.status) { [weak self] item, _ in
         self?.onMain { $0.itemStatusChanged(item) }
@@ -494,7 +514,7 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
     failure = (code, message)
     playRequested = false
     player.pause()
-    host?.emit(["event": "error", "id": id, "code": code, "message": message])
+    host?.emit(["event": "error", "id": id, "token": token, "code": code, "message": message])
     changed()
   }
 

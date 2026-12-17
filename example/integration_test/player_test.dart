@@ -232,6 +232,97 @@ void main() {
     expect(player.value.error, isNull);
   });
 
+  /// Plays the two fragmented streams from [video] and [audio] and checks
+  /// that they end when they should.
+  Future<void> expectFragmentedStreamsPlay(
+    WidgetTester tester,
+    Uri video,
+    Uri audio,
+  ) async {
+    await show(tester, player);
+    await player.open(
+      NativeMedia.network(video.toString(), audioUrl: audio.toString()),
+    );
+    await until(
+      tester,
+      (v) =>
+          v.status == NativePlayerStatus.ready &&
+          v.position > const Duration(milliseconds: 500),
+      reason: 'fragmented streams play',
+    );
+    // Both files state their 6 seconds up front and then carry them in
+    // fragments, which AVFoundation on its own counts twice.
+    expect(player.value.duration.inMilliseconds, closeTo(6000, 200));
+
+    await player.seek(const Duration(milliseconds: 4500));
+    await until(
+      tester,
+      (v) => v.isCompleted,
+      reason: 'ends after 6 seconds, not after 12',
+      timeout: const Duration(seconds: 6),
+    );
+    expect(player.value.error, isNull);
+  }
+
+  testWidgets('fragmented streams are as long as they say', (tester) async {
+    await expectFragmentedStreamsPlay(
+      tester,
+      Uri.file(await fileOf('assets/fragmented_video.mp4')),
+      Uri.file(await fileOf('assets/fragmented_audio.m4a')),
+    );
+  });
+
+  testWidgets(
+    'fragmented streams are as long as they say over HTTP',
+    (tester) async {
+      final files = {
+        '/video': File(await fileOf('assets/fragmented_video.mp4')),
+        '/audio': File(await fileOf('assets/fragmented_audio.m4a')),
+      };
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        final response = request.response;
+        try {
+          final bytes = await files[request.uri.path]!.readAsBytes();
+          final range = RegExp(r'bytes=(\d+)-(\d*)')
+              .firstMatch(request.headers.value(HttpHeaders.rangeHeader) ?? '');
+          final start = range == null ? 0 : int.parse(range.group(1)!);
+          final last = int.tryParse(range?.group(2) ?? '') ?? bytes.length - 1;
+          final end = last.clamp(start, bytes.length - 1);
+          response
+            ..statusCode = range == null
+                ? HttpStatus.ok
+                : HttpStatus.partialContent
+            ..headers.set(HttpHeaders.acceptRangesHeader, 'bytes')
+            ..headers.contentType = ContentType.parse(
+              request.uri.path == '/video' ? 'video/mp4' : 'audio/mp4',
+            )
+            ..contentLength = end - start + 1;
+          if (range != null) {
+            response.headers.set(
+              HttpHeaders.contentRangeHeader,
+              'bytes $start-$end/${bytes.length}',
+            );
+          }
+          response.add(bytes.sublist(start, end + 1));
+          await response.close();
+        } on Object {
+          // The player dropped the connection (a seek, the end).
+        }
+      });
+
+      final base = 'http://${server.address.address}:${server.port}';
+      await expectFragmentedStreamsPlay(
+        tester,
+        Uri.parse('$base/video'),
+        Uri.parse('$base/audio'),
+      );
+    },
+    // The example app does not allow plain HTTP on Android.
+    skip: !Platform.isIOS,
+  );
+
   testWidgets('reports a rotated video in its displayed shape', (tester) async {
     await show(tester, player);
     await player.open(const NativeMedia.asset('assets/rotated.mp4'));

@@ -21,6 +21,9 @@ handoff, and no pause, reload or jump at any of those points.
 - Network (MP4, HLS; DASH and WebM on Android), file and Flutter asset media,
   with HTTP headers.
 - A video-only stream joined with a separate audio stream, played in sync.
+- YouTube videos played by the same native player, not in a web view — with
+  picture-in-picture, background playback and system controls like any other
+  video.
 - Speed, volume, looping, seeking, buffered range, live streams, rotated
   video.
 - Ready-made controls, or build your own from a single `ValueListenable`.
@@ -48,6 +51,18 @@ background playback **and** for picture-in-picture:
 <array>
   <string>audio</string>
 </array>
+```
+
+To play YouTube videos, also allow connections to the device itself. When
+YouTube hands out plain files instead of its adaptive stream, AVPlayer reads
+them through a small server inside the app (see [YouTube](#youtube)):
+
+```xml
+<key>NSAppTransportSecurity</key>
+<dict>
+  <key>NSAllowsLocalNetworking</key>
+  <true/>
+</dict>
 ```
 
 ### Android
@@ -249,6 +264,96 @@ const NativeMedia.file('/path/to/clip.mp4');
 const NativeMedia.asset('assets/intro.mp4');
 ```
 
+## YouTube
+
+```dart
+// A link of any kind (watch, youtu.be, shorts, embed, live) or a bare id.
+await player.open(const NativeMedia.youtube('https://youtu.be/aqz-KE-bpKQ'));
+
+// At most 720p, and your own description instead of YouTube's.
+await player.open(
+  const NativeMedia.youtube(
+    'aqz-KE-bpKQ',
+    maxHeight: 720,
+    metadata: NativeMediaMetadata(title: 'Big Buck Bunny'),
+  ),
+);
+```
+
+The video is played by the native player itself, so everything above works
+with it: picture-in-picture, background playback, system controls, your own
+controls. Without `metadata`, the system controls show the video's own title,
+channel and thumbnail. Nothing needs to be set up on Android; on iOS see
+[Setup](#ios).
+
+What happens when a YouTube video is opened:
+
+1. The package asks YouTube for the video's streams (a few hundred
+   milliseconds; the answer is kept until its links expire).
+2. When YouTube offers its **adaptive stream** (HLS), the player plays it as
+   it is and switches the quality with the connection, up to `maxHeight`.
+3. Otherwise the video's **files** are played. YouTube refuses a file that is
+   asked for in one piece, so it is fetched in small ranges: inside ExoPlayer
+   on Android, and on iOS through a server on the device's loopback interface
+   that also presents the files to AVPlayer as one adaptive stream.
+4. When a way of playing fails half-way (links expire during a long pause,
+   YouTube withdraws a stream), the player silently takes the next one, or
+   asks YouTube again, and continues at the same position. `value.status`
+   goes back to `loading` for that moment; no error is reported.
+
+For a feed, look the next video up ahead of time, so that opening it starts
+without the first step:
+
+```dart
+await NativeYoutube.prefetch('https://youtu.be/aqz-KE-bpKQ');
+```
+
+### When YouTube says no
+
+YouTube decides per device and network what it hands out, and it changes its
+mind without notice. When nothing can be played, the player ends in
+`NativePlayerStatus.error` with one of these codes:
+
+| `error.code`          | Meaning                                              |
+| --------------------- | ---------------------------------------------------- |
+| `youtube_unavailable` | The video does not exist, is private, or cannot be played outside YouTube. |
+| `youtube_blocked`     | YouTube refused this device or network, or what it handed out could not be played. |
+| `youtube_network`     | YouTube could not be reached.                        |
+
+`error.isYoutube` is true for all three. That is the moment — and the only
+one — to fall back to YouTube's own embedded player in a web view. The
+package does not bundle one, so that apps which never need it do not carry a
+web view; with
+[`youtube_player_iframe`](https://pub.dev/packages/youtube_player_iframe) it
+is a few lines:
+
+```dart
+ValueListenableBuilder(
+  valueListenable: player,
+  builder: (context, value, _) {
+    final error = value.error;
+    final id = NativeYoutube.videoId(link);
+    if (error != null &&
+        error.isYoutube &&
+        error.code != NativePlayerError.youtubeNetwork &&
+        id != null) {
+      // The last resort: no picture-in-picture, no background playback.
+      return YoutubeEmbed(videoId: id);
+    }
+    return NativePlayerView(player: player, controls: true);
+  },
+);
+```
+
+`YoutubeEmbed` is in the example app
+([youtube_embed.dart](example/lib/youtube_embed.dart)). After several videos
+in a row were refused, `NativeYoutube.isAvailable` is false for a couple of
+minutes and a YouTube video fails at once instead of making the user wait;
+check it to go straight to the embedded player.
+
+Playing YouTube videos outside its own player is subject to YouTube's terms
+of service; whether your use is allowed is yours to check.
+
 ## System media controls
 
 A playing player appears on the lock screen, in Control Center, in the Android
@@ -302,14 +407,18 @@ Stack(
 - On iOS the view is a platform view; `fit` supports `contain`, `cover` and
   `fill`.
 - A player is shown by one `NativePlayerView` at a time.
+- YouTube live broadcasts play from their adaptive stream only; videos that
+  need a signed-in account (age-restricted, members-only) are reported as
+  `youtube_unavailable`.
 - Not included yet: subtitles, audio / quality track selection, DRM, and
   playback caching.
 
 ## Example
 
-The [example](example) app has a playlist, the bundled controls and switches
-for every mode. Its `integration_test` folder runs the player on a device or
-simulator:
+The [example](example) app has a playlist (two YouTube videos among it), the
+bundled controls, switches for every mode and the embedded-player fallback.
+Its `integration_test` folder runs the player on a device or simulator;
+`youtube_test.dart` plays a real YouTube video in each of the ways above:
 
 ```sh
 cd example

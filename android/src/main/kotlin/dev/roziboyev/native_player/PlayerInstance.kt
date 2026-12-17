@@ -18,6 +18,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -132,6 +133,18 @@ internal class PlayerInstance(
         metadata = metadataOf(media["metadata"] as? Map<*, *>)
         sessionPlayer = SessionPlayer()
 
+        // The largest picture wanted, by its long side; adaptive streams only.
+        val maxResolution = (media["maxResolution"] as? Number)?.toInt() ?: 0
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .apply {
+                if (maxResolution > 0) {
+                    setMaxVideoSize(maxResolution, maxResolution)
+                } else {
+                    clearVideoSizeConstraints()
+                }
+            }
+            .build()
+
         val source = sourceOf(media)
         if (startMs > 0) exo.setMediaSource(source, startMs) else exo.setMediaSource(source)
         exo.prepare()
@@ -227,7 +240,11 @@ internal class PlayerInstance(
                 .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
                 ?.let { http.setUserAgent(it.value) }
         }
-        val factory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
+        // A server that refuses large ranges is read in small ones.
+        val chunkSize = (media["chunkSize"] as? Number)?.toLong() ?: 0L
+        val network: DataSource.Factory =
+            if (chunkSize > 0) ChunkedHttpDataSource.Factory(http, chunkSize) else http
+        val factory = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, network))
 
         val item = MediaItem.Builder()
             .setUri(uriOf(media))
@@ -366,6 +383,7 @@ internal class PlayerInstance(
             mapOf(
                 "event" to "error",
                 "id" to id,
+                "token" to token,
                 "code" to error.errorCodeName,
                 "message" to (error.cause?.message ?: error.message ?: ""),
             ),
