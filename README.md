@@ -53,9 +53,9 @@ background playback **and** for picture-in-picture:
 </array>
 ```
 
-To play YouTube videos, also allow connections to the device itself. When
-YouTube hands out plain files instead of its adaptive stream, AVPlayer reads
-them through a small server inside the app (see [YouTube](#youtube)):
+To play YouTube videos, also allow connections to the device itself:
+AVPlayer reads YouTube's files through a small server inside the app (see
+[YouTube](#youtube)):
 
 ```xml
 <key>NSAppTransportSecurity</key>
@@ -289,22 +289,32 @@ channel and thumbnail. Nothing needs to be set up on Android; on iOS see
 What happens when a YouTube video is opened:
 
 1. The package asks YouTube for the video's streams (a few hundred
-   milliseconds; the answer is kept until its links expire).
-2. When YouTube offers its **adaptive stream** (HLS), the player plays it as
-   it is and switches the quality with the connection, up to `maxHeight`.
-3. Otherwise the video's **files** are played. YouTube refuses a file that is
-   asked for in one piece, so it is fetched in small ranges: inside ExoPlayer
-   on Android, and on iOS through a server on the device's loopback interface
-   that also presents the files to AVPlayer as one adaptive stream.
+   milliseconds; the answer is kept until its links expire). It asks twice
+   at once and takes the first good answer, so one slow connection does not
+   hold the video up.
+2. The video's **files** are played as one adaptive stream that switches the
+   quality with the connection, up to `maxHeight`. They start soonest: a
+   list of a kilobyte or two and the first fragments are all that is read
+   before the first picture. YouTube refuses a file that is asked for in one
+   piece, so it is fetched in small ranges: inside ExoPlayer on Android, and
+   on iOS through a server on the device's loopback interface that presents
+   the files to AVPlayer as an HLS stream.
+3. YouTube's own **adaptive stream** (HLS) is the second way, and the only
+   one for live broadcasts.
 4. When a way of playing fails half-way (links expire during a long pause,
    YouTube withdraws a stream), the player silently takes the next one, or
    asks YouTube again, and continues at the same position. `value.status`
    goes back to `loading` for that moment; no error is reported.
 
 For a feed, look the next video up ahead of time, so that opening it starts
-without the first step:
+without the first step, and connect to YouTube before the first video is
+on screen:
 
 ```dart
+// When the page with the videos opens.
+unawaited(NativeYoutube.warmUp());
+
+// For the video that comes next.
 await NativeYoutube.prefetch('https://youtu.be/aqz-KE-bpKQ');
 ```
 
@@ -343,6 +353,16 @@ ValueListenableBuilder(
     return NativePlayerView(player: player, controls: true);
   },
 );
+```
+
+Now and then YouTube hands out only the beginning of a video (about a
+minute). The player does not wait to find out: it plays that beginning at
+once and asks for the rest meanwhile. If the rest cannot be had, the player
+stops where the beginning ends with `youtube_blocked`, and `value.position`
+stays there, so the embedded player can go on from the same second:
+
+```dart
+YoutubeEmbed(videoId: id, startAt: player.value.position);
 ```
 
 `YoutubeEmbed` is in the example app

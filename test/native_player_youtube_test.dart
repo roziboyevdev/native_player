@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:native_player/native_player.dart';
@@ -20,9 +22,12 @@ void main() {
     youtube = FakeYoutube();
     YoutubeResolver.instance = youtube.resolver();
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    NativePlayer.youtubeRefusalPatience = const Duration(milliseconds: 40);
   });
 
   tearDown(() {
+    NativePlayer.youtubeRefusalPatience = const Duration(milliseconds: 1200);
+    NativePlayer.youtubeBetterAfter = const Duration(seconds: 12);
     debugDefaultTargetPlatformOverride = null;
     platform.dispose();
   });
@@ -38,7 +43,8 @@ void main() {
 
   group('opening', () {
     test('the adaptive manifest is played as it is', () async {
-      youtube.answers['IOS'] = FakeYoutube.playable();
+      // Of a video whose files are in one piece each.
+      youtube.answers['IOS'] = FakeYoutube.playable(indexed: false);
       final player = NativePlayer();
       await player.open(video);
 
@@ -77,8 +83,43 @@ void main() {
       await player.dispose();
     });
 
-    test('Android reads files in small ranges itself', () async {
-      youtube.answers['IOS'] = FakeYoutube.playable(hls: false);
+    test('Android plays files cut into fragments as one adaptive stream, '
+        'before the manifest', () async {
+      youtube.answers['IOS'] = FakeYoutube.playable();
+      final player = NativePlayer();
+      await player.open(
+        const NativeMedia.youtube('aqz-KE-bpKQ', maxHeight: 720),
+      );
+
+      // A manifest made up on the spot: it starts sooner than YouTube's,
+      // which names every fragment of every quality.
+      expect(opened()['mimeType'], 'application/dash+xml');
+      final manifest = Uri.parse(opened()['uri']! as String).data!;
+      expect(manifest.mimeType, 'application/dash+xml');
+      final text = manifest.contentAsString();
+      expect(text, contains('mediaPresentationDuration="PT600S"'));
+      // Every file up to the wanted height, and the sound.
+      expect(text, isNot(contains('googlevideo.com/137<')));
+      expect(text, contains('<BaseURL>https://files.googlevideo.com/136<'));
+      expect(text, contains('<BaseURL>https://files.googlevideo.com/134<'));
+      expect(text, contains('<BaseURL>https://files.googlevideo.com/140<'));
+      expect(text, contains('codecs="avc1.4d401f" width="1280" height="720"'));
+      expect(
+        text,
+        contains(
+          '<SegmentBase indexRange="741-2248">'
+          '<Initialization range="0-740"/></SegmentBase>',
+        ),
+      );
+      expect(opened()['audioUrl'], isNull);
+      // YouTube refuses large ranges: they are read in small ones.
+      expect(opened()['chunkSize'], 1024 * 1024);
+      expect(opened()['maxResolution'], 1280);
+      await player.dispose();
+    });
+
+    test('Android reads files in one piece in small ranges itself', () async {
+      youtube.answers['IOS'] = FakeYoutube.playable(hls: false, indexed: false);
       final player = NativePlayer();
       await player.open(
         const NativeMedia.youtube('aqz-KE-bpKQ', maxHeight: 720),
@@ -86,8 +127,27 @@ void main() {
 
       expect(opened()['uri'], 'https://files.googlevideo.com/136');
       expect(opened()['audioUrl'], 'https://files.googlevideo.com/140');
+      expect(opened()['mimeType'], isNull);
       expect(opened()['chunkSize'], 1024 * 1024);
       expect(opened()['maxResolution'], 1280);
+      await player.dispose();
+    });
+
+    test('when the files fail, the manifest is played instead', () async {
+      youtube.answers['IOS'] = FakeYoutube.playable();
+      final player = NativePlayer();
+      await player.open(video);
+      expect(opened()['mimeType'], 'application/dash+xml');
+      platform.sendState(1, token: 1, playing: true, positionMs: 8000);
+      await settle();
+      platform.send(1, 'error', {'token': 1, 'code': 'http', 'message': '403'});
+      await settle();
+      await settle();
+
+      expect(opens(), 2);
+      expect(opened()['uri'], 'https://manifest.googlevideo.com/master.m3u8');
+      expect(platform.argumentsOf('open')['startMs'], 8000);
+      expect(player.value.hasError, isFalse);
       await player.dispose();
     });
 
@@ -172,11 +232,13 @@ void main() {
   });
 
   group('recovery', () {
-    test('a file refused to the proxy counts as a failure', () async {
+    test('a refused file counts once the video stands still', () async {
       // AVPlayer does not fail on a refused part of an HLS stream: it waits
-      // and asks again.
+      // and asks again. But what it has read ahead still plays.
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
-      youtube.answers['IOS'] = FakeYoutube.playable(hls: false);
+      youtube
+        ..answers['IOS'] = FakeYoutube.playable(hls: false)
+        ..fileRestStatus = 403;
       final player = NativePlayer();
       final errors = <NativePlayerError>[];
       player.events.listen((event) {
@@ -185,32 +247,197 @@ void main() {
       await player.open(video);
       platform.sendState(1, token: 1, playing: true, positionMs: 40000);
       await settle();
-      expect(opens(), 1);
 
       // Not a file of this video: nothing happens.
       ChunkProxyHost.instance.reportRefusal('https://elsewhere/file', 403);
-      await settle();
+      // The sound of this video, while the picture moves: nothing either.
+      ChunkProxyHost.instance.reportRefusal(
+        'https://files.googlevideo.com/140',
+        403,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 120));
       expect(opens(), 1);
 
-      // The sound of this video, refused twice in a row.
-      youtube.answers['IOS'] = FakeYoutube.playable();
-      ChunkProxyHost.instance
-        ..reportRefusal('https://files.googlevideo.com/140', 403)
-        ..reportRefusal('https://files.googlevideo.com/140', 403);
+      // A moment of buffering for a reason of its own is no failure.
+      platform.sendState(1, token: 1, buffering: true, positionMs: 41000);
       await settle();
-      await settle();
+      platform.sendState(1, token: 1, playing: true, positionMs: 41000);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(opens(), 1);
 
-      // YouTube was asked again, once, and its manifest opened where the
-      // files stopped.
+      // The end of what was read: the video stands still.
+      youtube.answers['IOS'] = FakeYoutube.playable(indexed: false);
+      platform.sendState(1, token: 1, buffering: true, positionMs: 52000);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      // YouTube was asked again, and its manifest opened where the files
+      // stopped.
       expect(errors, isEmpty);
       expect(opens(), 2);
       expect(opened()['uri'], 'https://manifest.googlevideo.com/master.m3u8');
-      expect(platform.argumentsOf('open')['startMs'], 40000);
+      expect(platform.argumentsOf('open')['startMs'], 52000);
+      await player.dispose();
+    });
+
+    test('where the refused part starts, it is taken care of', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      NativePlayer.youtubeRefusalPatience = const Duration(minutes: 1);
+      youtube
+        ..answers['IOS'] = FakeYoutube.playable(hls: false)
+        ..fileRestStatus = 403;
+      final player = NativePlayer();
+      await player.open(video);
+      platform.sendState(1, token: 1, playing: true, positionMs: 2000);
+      await settle();
+      ChunkProxyHost.instance
+        ..reportRefusal(
+          'https://files.googlevideo.com/136',
+          403,
+          until: const Duration(seconds: 62),
+        )
+        ..reportRefusal(
+          'https://files.googlevideo.com/140',
+          403,
+          until: const Duration(seconds: 60),
+        );
+      await settle();
+      platform.sendState(1, token: 1, playing: true, positionMs: 50000);
+      await settle();
+      expect(opens(), 1);
+
+      // No waiting for the player to run into it.
+      youtube.answers['IOS'] = FakeYoutube.playable(indexed: false);
+      platform.sendState(1, token: 1, playing: true, positionMs: 59700);
+      await settle();
+      await settle();
+      expect(opens(), 2);
+      expect(opened()['uri'], 'https://manifest.googlevideo.com/master.m3u8');
+      expect(platform.argumentsOf('open')['startMs'], 59700);
+      expect(player.value.hasError, isFalse);
+      await player.dispose();
+    });
+
+    test('a video of which only the beginning is handed out fails there, '
+        'as blocked', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      youtube
+        ..answers['IOS'] = FakeYoutube.playable(hls: false)
+        ..fileRestStatus = 403;
+      final player = NativePlayer();
+      final errors = <NativePlayerError>[];
+      player.events.listen((event) {
+        if (event is NativePlayerErrorEvent) errors.add(event.error);
+      });
+      await player.open(video);
+      platform.sendState(1, token: 1, playing: true, positionMs: 2000);
+      await settle();
+      ChunkProxyHost.instance.reportRefusal(
+        'https://files.googlevideo.com/140',
+        403,
+        until: const Duration(seconds: 60),
+      );
+      await settle();
+      expect(errors, isEmpty);
+
+      platform.sendState(1, token: 1, playing: true, positionMs: 59800);
+      await settle();
+      await settle();
+
+      // YouTube was asked once more, and had nothing better.
+      expect(opens(), 1);
+      expect(platform.methods.last, 'stop');
+      expect(errors.single.code, NativePlayerError.youtubeBlocked);
+      // Where it stopped is kept, for whatever plays the rest.
+      expect(player.value.position, const Duration(milliseconds: 59800));
+      await player.dispose();
+    });
+
+    test('the rest is asked for while the beginning plays', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      NativePlayer.youtubeBetterAfter = const Duration(milliseconds: 30);
+      youtube
+        ..answers['IOS'] = [
+          FakeYoutube.playable(hls: false),
+          FakeYoutube.playable(hls: false),
+          FakeYoutube.playable(indexed: false),
+        ]
+        ..fileRestStatus = 403;
+      final player = NativePlayer();
+      await player.open(video);
+      platform.sendState(1, token: 1, playing: true, positionMs: 2000);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(youtube.requests.where((r) => r == 'IOS'), hasLength(4));
+      // Nothing changes for the video that plays.
+      expect(opens(), 1);
+
+      // At the end of the beginning the answer is there already.
+      youtube.requests.clear();
+      ChunkProxyHost.instance.reportRefusal(
+        'https://files.googlevideo.com/140',
+        403,
+        until: const Duration(seconds: 60),
+      );
+      platform.sendState(1, token: 1, playing: true, positionMs: 59900);
+      await settle();
+      await settle();
+      expect(youtube.lookups, isEmpty);
+      expect(opens(), 2);
+      expect(opened()['uri'], 'https://manifest.googlevideo.com/master.m3u8');
+      await player.dispose();
+    });
+
+    test('Android fails at the end of the beginning by itself', () async {
+      youtube
+        ..answers['IOS'] = FakeYoutube.playable(hls: false)
+        ..fileRestStatus = 403;
+      final player = NativePlayer();
+      final errors = <NativePlayerError>[];
+      player.events.listen((event) {
+        if (event is NativePlayerErrorEvent) errors.add(event.error);
+      });
+      await player.open(video);
+      platform.sendState(1, token: 1, playing: true, positionMs: 58000);
+      await settle();
+      platform.send(1, 'error', {'token': 1, 'code': 'http', 'message': '403'});
+      await settle();
+      await settle();
+
+      expect(opens(), 1);
+      expect(errors.single.code, NativePlayerError.youtubeBlocked);
+      await player.dispose();
+    });
+
+    test('streams of which nothing can be read are replaced at once', () async {
+      youtube
+        ..answers['IOS'] = FakeYoutube.playable(indexed: false)
+        ..fileStatus = 403
+        ..fileRestStatus = 403;
+      final player = NativePlayer();
+      final errors = <NativePlayerError>[];
+      player.events.listen((event) {
+        if (event is NativePlayerErrorEvent) errors.add(event.error);
+      });
+      await player.open(video);
+      expect(opens(), 1);
+      // Found out behind the back of the platform, which has not failed
+      // yet; the next answer is a good one.
+      youtube
+        ..fileStatus = 206
+        ..fileRestStatus = 206;
+      await settle();
+      await settle();
+      await settle();
+
+      expect(youtube.lookups, ['IOS', 'IOS', 'IOS', 'IOS']);
+      expect(opens(), 2);
+      expect(platform.argumentsOf('open')['token'], 2);
+      expect(opened()['uri'], 'https://manifest.googlevideo.com/master.m3u8');
+      expect(errors, isEmpty);
       await player.dispose();
     });
 
     test('when the manifest fails, the file is played instead', () async {
-      youtube.answers['IOS'] = FakeYoutube.playable();
+      youtube.answers['IOS'] = FakeYoutube.playable(indexed: false);
       final player = NativePlayer();
       final errors = <NativePlayerError>[];
       player.events.listen((event) {
@@ -247,7 +474,7 @@ void main() {
       expect(opened()['uri'], 'https://files.googlevideo.com/137');
       expect(opened()['chunkSize'], isNotNull);
       // The same answer of YouTube: it was not asked again.
-      expect(youtube.requests, ['IOS', 'IOS']);
+      expect(youtube.lookups, ['IOS', 'IOS']);
 
       platform.sendState(1, token: 2, playing: true, positionMs: 12500);
       await settle();
@@ -286,7 +513,7 @@ void main() {
       await settle();
 
       // Another client first: the one whose streams failed is distrusted.
-      expect(youtube.requests, ['IOS', 'IOS', 'ANDROID_VR', 'file']);
+      expect(youtube.lookups, ['IOS', 'IOS', 'ANDROID', 'ANDROID_VR']);
       expect(opens(), 3);
       expect(platform.argumentsOf('open')['token'], 3);
       expect(opened()['chunkSize'], isNotNull);
@@ -349,7 +576,7 @@ void main() {
       // A press on "try again" starts over with a fresh answer.
       youtube.requests.clear();
       await player.retry();
-      expect(youtube.requests, isNotEmpty);
+      expect(youtube.lookups, isNotEmpty);
       expect(opens(), 5);
       expect(player.value.status, NativePlayerStatus.loading);
       await player.dispose();
@@ -452,7 +679,7 @@ void main() {
       );
 
       expect(errors.single.code, NativePlayerError.youtubeUnavailable);
-      expect(youtube.requests, isEmpty);
+      expect(youtube.lookups, isEmpty);
       await player.dispose();
     });
 
@@ -482,7 +709,17 @@ void main() {
     final player = NativePlayer();
     await player.open(video);
     // Known already: YouTube was not asked again.
-    expect(youtube.requests, ['IOS', 'IOS']);
+    expect(youtube.lookups, ['IOS', 'IOS']);
     await player.dispose();
+  });
+
+  test('YouTube is connected to ahead of the first video', () async {
+    await NativeYoutube.warmUp();
+    // As many connections as a lookup uses at once.
+    expect(youtube.requests, ['hello', 'hello']);
+
+    // A dead network is the first video's to report.
+    youtube.onLookup = () => throw const SocketException('offline');
+    await NativeYoutube.warmUp();
   });
 }

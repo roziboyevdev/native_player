@@ -20,6 +20,7 @@ class _Client {
     required this.version,
     required this.userAgent,
     required this.fields,
+    this.params,
     this.offersManifest = false,
   });
 
@@ -34,8 +35,11 @@ class _Client {
   /// The rest of what the app says about itself.
   final Map<String, Object> fields;
 
-  /// Whether YouTube hands this client the adaptive manifest. It does so
-  /// only for some of the requests, at random; see [YoutubeResolver._rounds].
+  /// The `params` of the request: what kind of playback the streams are
+  /// asked for. See [YoutubeResolver._inline].
+  final String? params;
+
+  /// Whether YouTube hands this client the adaptive manifest.
   final bool offersManifest;
 }
 
@@ -47,9 +51,26 @@ class _Client {
 /// that overlap share one request.
 class YoutubeResolver {
   /// Creates a resolver. [fetch] and [now] are replaced in tests.
-  YoutubeResolver({YoutubeFetch? fetch, DateTime Function()? now})
-    : _fetch = fetch ?? send,
-      _now = now ?? DateTime.now;
+  YoutubeResolver({
+    YoutubeFetch? fetch,
+    DateTime Function()? now,
+    this.patience = const Duration(milliseconds: 1500),
+    this.pause = const Duration(milliseconds: 300),
+    this.grace = const Duration(milliseconds: 250),
+  }) : _fetch = fetch ?? send,
+       _now = now ?? DateTime.now;
+
+  /// A connection that hangs is not waited for: when YouTube has not
+  /// answered after this long, it is asked once more over another one.
+  final Duration patience;
+
+  /// How long after the network turned out to be dead YouTube is asked once
+  /// more: a connection that has just come up fails like that.
+  final Duration pause;
+
+  /// How long the other answers are waited for once YouTube has answered a
+  /// request that was sent several times.
+  final Duration grace;
 
   /// The resolver every player shares, so that a video looked up for one is
   /// known to all.
@@ -77,7 +98,17 @@ class YoutubeResolver {
         'osName': 'IOS',
         'osVersion': '18.3.2.22D82',
       },
+      params: _inline,
       offersManifest: true,
+    ),
+    const _Client(
+      name: 'ANDROID',
+      id: '3',
+      version: '20.10.38',
+      userAgent:
+          'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip',
+      fields: {'androidSdkVersion': 30, 'osName': 'Android', 'osVersion': '11'},
+      params: _inline,
     ),
     const _Client(
       name: 'ANDROID_VR',
@@ -94,34 +125,48 @@ class YoutubeResolver {
         'osVersion': '12L',
       },
     ),
-    const _Client(
-      name: 'ANDROID',
-      id: '3',
-      version: '20.10.38',
-      userAgent:
-          'com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip',
-      fields: {'osName': 'Android', 'osVersion': '11'},
-    ),
   ];
+
+  /// Asks for the streams of a video that plays in place, in a feed, as
+  /// YouTube's own apps do for the video under the thumb.
+  ///
+  /// Without it YouTube answers with files of which only the first minute
+  /// or so is handed out (the rest answers `403`), and mostly without the
+  /// manifest. With it, the manifest comes and the files can be read whole.
+  /// Should YouTube stop honouring it, what is left is that first minute:
+  /// see [YoutubeStreams.isLimited].
+  static const _inline = '2AMB';
 
   static const _endpoint =
       'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
   static const _timeout = Duration(seconds: 6);
 
-  /// YouTube answers the same request in one of two ways, at random: with
-  /// the adaptive manifest and files that can be read whole, or without the
+  /// YouTube answers the same request in one of two ways: with the
+  /// adaptive manifest and files that can be read whole, or without the
   /// manifest and with files of which only the first minute or so is handed
-  /// out (the rest answers `403`). About every second answer is of the good
-  /// kind, so a client that is offered the manifest is asked [_perRound]
-  /// times at once, up to [_rounds] times, until a good answer comes.
-  static const _rounds = 3;
-  static const _perRound = 2;
+  /// out (the rest answers `403`). Which, depends on the network, the video
+  /// and the hour, and also on chance: a client that is offered the manifest
+  /// is therefore asked [_asks] times at once, and a good answer wins.
+  static const _asks = 2;
+
+  /// A video this short is handed out whole in any case: its files need no
+  /// checking. The part handed out is a minute or so; seen from 50 seconds.
+  static const _alwaysWhole = Duration(seconds: 40);
+
+  /// How long streams of which only the beginning can be read are kept:
+  /// long enough to open what was looked up ahead of time, short enough
+  /// for the next lookup to find something better.
+  static const _limitedLife = Duration(minutes: 2);
 
   /// After this many videos in a row could not be looked up, lookups answer
   /// at once for [_cooldown] instead of making every video wait for
   /// requests that fail too.
   static const _blockAfter = 2;
   static const _cooldown = Duration(minutes: 2);
+  static const _networkCooldown = Duration(seconds: 20);
+
+  /// How many times a client is asked again when no answer comes.
+  static const _retries = 1;
 
   final Map<String, YoutubeStreams> _streams = {};
   final Map<String, Future<YoutubeLookup>> _pending = {};
@@ -137,13 +182,20 @@ class YoutubeResolver {
 
   /// The streams of the video with [id], from memory when they are still
   /// good.
-  Future<YoutubeLookup> lookup(String id) {
+  ///
+  /// With [better], streams of which only the beginning can be read are
+  /// not good enough: YouTube is asked again, in the hope of an answer of
+  /// the other kind.
+  Future<YoutubeLookup> lookup(String id, {bool better = false}) {
     final cached = _streams[id];
     if (cached != null) {
       if (cached.isFreshAt(_now())) {
-        return Future.value(YoutubeLookup.found(cached));
+        if (!(better && cached.isLimited)) {
+          return Future.value(YoutubeLookup.found(cached));
+        }
+      } else {
+        _streams.remove(id);
       }
-      _streams.remove(id);
     }
     if (!available) {
       return Future.value(
@@ -155,6 +207,22 @@ class YoutubeResolver {
     return _pending[id] ??= _resolve(id).whenComplete(() {
       _pending.remove(id);
     });
+  }
+
+  /// Connects to YouTube ahead of the first lookup, which then does not
+  /// wait for the connections it needs. Never throws.
+  Future<void> warmUp() async {
+    final hello = Uri.parse('https://www.youtube.com/generate_204');
+    Future<void> connect() async {
+      try {
+        await _fetch('GET', hello).timeout(_timeout);
+      } on Object {
+        // The lookup will say what is wrong.
+      }
+    }
+
+    // As many as a lookup uses at once.
+    await [for (var i = 0; i < _asks; i++) connect()].wait;
   }
 
   /// Drops what is known about the video with [id], because its URLs turned
@@ -170,70 +238,154 @@ class YoutubeResolver {
   Future<YoutubeLookup> _resolve(String id) async {
     var failure = YoutubeFailure.unavailable;
     String? reason;
-    // Streams of which only the beginning can be read: better than nothing,
-    // and all there is to a short video.
-    YoutubeStreams? limited;
-    clients:
     for (final client in [..._clients]) {
-      final rounds = client.offersManifest ? _rounds : 1;
-      rounds:
-      for (var round = 0; round < rounds; round++) {
-        final answers = await Future.wait([
-          for (var i = 0; i < (client.offersManifest ? _perRound : 1); i++)
-            _ask(client, id),
-        ]);
-        final offered = [
-          for (final answer in answers)
-            if (answer.streams != null) answer.streams!,
-        ];
-        if (offered.isEmpty) {
-          reason ??= answers.first.reason;
-          if (answers.every((a) => a.unreachable)) {
-            // The other clients live at the same address.
-            failure = YoutubeFailure.network;
-            break clients;
-          }
-          if (answers.any((a) => a.blocked)) failure = YoutubeFailure.blocked;
-          // A refusal is not a matter of luck: asking again changes nothing.
+      final answers = await _askAll(client, id);
+      final offered = [
+        for (final answer in answers)
+          if (answer.streams != null) answer.streams!,
+      ];
+      if (offered.isEmpty) {
+        reason ??= answers.first.reason;
+        if (answers.every((a) => a.unreachable)) {
+          // The other clients live at the same address.
+          failure = YoutubeFailure.network;
           break;
         }
-        final withManifest = offered.where((s) => s.hlsUrl != null).firstOrNull;
-        if (withManifest != null) return _found(client, withManifest);
-        final files = offered.first;
-        switch (await _readable(files)) {
-          case _Readable.whole:
-            return _found(client, files);
-          case _Readable.beginning:
-            limited ??= files;
-          case _Readable.nothing:
-            reason ??= '${client.name}: streams refused';
-            failure = YoutubeFailure.blocked;
-            break rounds;
-        }
+        if (answers.any((a) => a.blocked)) failure = YoutubeFailure.blocked;
+        continue;
       }
-    }
-    if (limited != null) {
-      final from = limited.client;
-      return _found(
-        _clients.firstWhere((c) => c.name == from),
-        limited.asLimited(),
-        remember: false,
-      );
+      final withManifest = offered.where((s) => s.hlsUrl != null).firstOrNull;
+      if (withManifest != null) {
+        unawaited(_verify(client, withManifest, withManifest));
+        return _found(client, withManifest);
+      }
+      final files = offered.first;
+      final duration = files.duration;
+      if (duration != null && duration <= _alwaysWhole) {
+        return _found(client, files);
+      }
+      // Without the manifest, files are as good as always of the kind
+      // that stops after a minute. They are handed over as such at once,
+      // for the video to start: reading them to find out would make it
+      // wait, and so would asking the other clients, who get the same.
+      final limited = files.asLimited(expiresAt: _now().add(_limitedLife));
+      unawaited(_verify(client, files, limited));
+      return _found(client, limited);
     }
     if (failure != YoutubeFailure.unavailable && ++_misses >= _blockAfter) {
-      _blockedUntil = _now().add(_cooldown);
+      // A network comes back sooner than YouTube changes its mind.
+      _blockedUntil = _now().add(
+        failure == YoutubeFailure.network ? _networkCooldown : _cooldown,
+      );
       _blockedBy = failure;
     }
     return YoutubeLookup.failed(failure, reason);
   }
 
-  YoutubeLookup _found(
+  /// Finds out, behind the back of the video that already plays them, how
+  /// much of the files of [streams] can be read, and corrects what is
+  /// remembered, where [remembered] stands for them.
+  ///
+  /// Now and then YouTube hands out streams of which nothing can be read,
+  /// not even the manifest's parts. Those are forgotten and announced on
+  /// [dead]: whoever plays them looks the video up again.
+  Future<void> _verify(
     _Client client,
-    YoutubeStreams streams, {
-    bool remember = true,
-  }) {
-    // Limited streams are not kept: the next lookup may be luckier.
-    if (remember) _streams[streams.videoId] = streams;
+    YoutubeStreams streams,
+    YoutubeStreams remembered,
+  ) async {
+    if (streams.audioUrl == null && streams.qualities.isEmpty) return;
+    final readable = await _readable(streams);
+    if (!identical(_streams[streams.videoId], remembered)) return;
+    switch (readable) {
+      case _Readable.whole:
+        _streams[streams.videoId] = streams;
+      case _Readable.beginning || _Readable.unknown:
+        break;
+      case _Readable.nothing:
+        if (remembered.isLimited) {
+          // Not even the beginning: another client is asked first.
+          forget(streams.videoId, distrust: true);
+        } else {
+          // A bad answer of a good client.
+          _streams.remove(streams.videoId);
+        }
+        _dead.add(remembered);
+    }
+  }
+
+  final StreamController<YoutubeStreams> _dead = StreamController.broadcast();
+
+  /// Streams that were handed out by [lookup] and then turned out not to be
+  /// readable at all. They are forgotten by then: the next lookup of the
+  /// video asks YouTube again.
+  Stream<YoutubeStreams> get dead => _dead.stream;
+
+  /// What [client] is handed for the video with [id]: asked several times
+  /// at once when it may be offered the manifest. Does not wait for the
+  /// other answers once one comes with the manifest, nor for long once
+  /// one has come at all; and asks again when none comes (see [patience]
+  /// and [pause]).
+  Future<List<_Answer>> _askAll(_Client client, String id) {
+    final count = client.offersManifest ? _asks : 1;
+    final answers = <_Answer>[];
+    final done = Completer<List<_Answer>>();
+    var asked = 0;
+    var retries = _retries;
+    Timer? timer;
+
+    void finish() {
+      timer?.cancel();
+      if (!done.isCompleted) done.complete(List.of(answers));
+    }
+
+    late final void Function() ask;
+
+    // Asks once more after [wait], and keeps doing so while nothing comes.
+    void askAgainAfter(Duration wait) {
+      timer?.cancel();
+      timer = Timer(wait, () {
+        if (done.isCompleted || retries <= 0) return;
+        retries--;
+        ask();
+        askAgainAfter(patience);
+      });
+    }
+
+    ask = () {
+      asked++;
+      unawaited(
+        _ask(client, id).then((answer) {
+          if (done.isCompleted) return;
+          answers.add(answer);
+          if (answer.streams?.hlsUrl != null) return finish();
+          final all = answers.length == asked;
+          if (answers.any((a) => !a.unreachable)) {
+            // YouTube has answered: the rest get a moment, no more.
+            if (all) return finish();
+            timer?.cancel();
+            timer = Timer(grace, finish);
+          } else if (all) {
+            // Nothing got through.
+            if (retries > 0) {
+              askAgainAfter(pause);
+            } else {
+              finish();
+            }
+          }
+        }),
+      );
+    };
+
+    for (var i = 0; i < count; i++) {
+      ask();
+    }
+    askAgainAfter(patience);
+    return done.future;
+  }
+
+  YoutubeLookup _found(_Client client, YoutubeStreams streams) {
+    _streams[streams.videoId] = streams;
     _clients
       ..remove(client)
       ..insert(0, client);
@@ -272,6 +424,7 @@ class YoutubeResolver {
           'videoId': id,
           'contentCheckOk': true,
           'racyCheckOk': true,
+          'params': ?client.params,
         }),
       ).timeout(_timeout);
     } on Object catch (error) {
@@ -309,28 +462,39 @@ class YoutubeResolver {
     return _Answer(streams);
   }
 
-  /// How much of the files of [streams] can be read. Two bytes from the
-  /// middle of the smallest one tell: of a limited file, only the beginning
-  /// is handed out.
+  /// How much of the files of [streams] can be read. The last bytes of the
+  /// smallest one tell: of a limited file, only the beginning is handed out.
   Future<_Readable> _readable(YoutubeStreams streams) async {
     final url = streams.audioUrl ?? streams.qualities.last.url;
     final length = int.tryParse(Uri.parse(url).queryParameters['clen'] ?? '');
-    final middle = length == null ? 1 << 21 : length ~/ 2;
-    if (await _opens(url, middle)) return _Readable.whole;
-    return await _opens(url, 0) ? _Readable.beginning : _Readable.nothing;
+    // Without a stated length: well past the part that is always handed out.
+    final end = length == null || length < 4 ? 1 << 22 : length - 2;
+    final (last, first) = await (_statusOf(url, end), _statusOf(url, 0)).wait;
+    if (_isOk(last)) return _Readable.whole;
+    if (_isOk(first)) return _Readable.beginning;
+    // Only YouTube saying no counts: a connection that failed says nothing.
+    return first == HttpStatus.forbidden ||
+            first == HttpStatus.notFound ||
+            first == HttpStatus.gone
+        ? _Readable.nothing
+        : _Readable.unknown;
   }
 
-  Future<bool> _opens(String url, int at) async {
+  static bool _isOk(int? status) =>
+      status == HttpStatus.partialContent || status == HttpStatus.ok;
+
+  /// What a request for two bytes of the file at [url] is answered with.
+  /// Null when it is not answered.
+  Future<int?> _statusOf(String url, int at) async {
     try {
       final response = await _fetch(
         'GET',
         Uri.parse(url),
         headers: {'Range': 'bytes=$at-${at + 1}'},
       ).timeout(_timeout);
-      return response.status == HttpStatus.partialContent ||
-          response.status == HttpStatus.ok;
+      return response.status;
     } on Object {
-      return false;
+      return null;
     }
   }
 
@@ -417,9 +581,15 @@ class YoutubeResolver {
       }
     }
     final needsAudio = audio != null && qualities.any((q) => !q.hasAudio);
+    final length = details is Map
+        ? int.tryParse('${details['lengthSeconds'] ?? ''}')
+        : null;
     return YoutubeStreams(
       videoId: id,
       client: client.name,
+      duration: length == null || length <= 0
+          ? null
+          : Duration(seconds: length),
       expiresAt: _now().add(life),
       hlsUrl: hlsUrl,
       qualities: qualities,
@@ -514,7 +684,10 @@ class YoutubeResolver {
   }
 
   static final HttpClient _http = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 5);
+    ..connectionTimeout = const Duration(seconds: 5)
+    // Connections are kept for the next lookup: setting one up takes about
+    // as long as the lookup itself.
+    ..idleTimeout = const Duration(minutes: 1);
 
   /// How requests are sent when no other way is given.
   static Future<({int status, String body})> send(
@@ -556,4 +729,4 @@ class _Answer {
 }
 
 /// How much of a file YouTube hands out.
-enum _Readable { whole, beginning, nothing }
+enum _Readable { whole, beginning, nothing, unknown }

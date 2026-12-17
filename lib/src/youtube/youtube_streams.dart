@@ -87,6 +87,7 @@ class YoutubeStreams {
     this.title,
     this.author,
     this.artworkUrl,
+    this.duration,
     this.isLive = false,
     this.isLimited = false,
   });
@@ -124,6 +125,9 @@ class YoutubeStreams {
   /// The largest thumbnail.
   final String? artworkUrl;
 
+  /// The length of the video, when YouTube states it.
+  final Duration? duration;
+
   /// Whether the video is a live broadcast.
   final bool isLive;
 
@@ -133,11 +137,12 @@ class YoutubeStreams {
   /// video is looked up again.
   final bool isLimited;
 
-  /// These streams, marked as [isLimited].
-  YoutubeStreams asLimited() => YoutubeStreams(
+  /// These streams, marked as [isLimited] and kept until [expiresAt].
+  YoutubeStreams asLimited({required DateTime expiresAt}) => YoutubeStreams(
     videoId: videoId,
     client: client,
     expiresAt: expiresAt,
+    duration: duration,
     hlsUrl: hlsUrl,
     qualities: qualities,
     audioUrl: audioUrl,

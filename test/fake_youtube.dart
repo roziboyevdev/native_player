@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:native_player/src/youtube/youtube_resolver.dart';
 
@@ -11,19 +12,37 @@ class FakeYoutube {
   final Map<String, Object> answers = {};
 
   /// The status that a request for the beginning of a file is answered
-  /// with, and for anything further in.
+  /// with, and for anything further in. Negative: the connection fails.
   int fileStatus = 206;
   int fileRestStatus = 206;
 
   /// The requests that were made: `IOS`, `ANDROID_VR`… for lookups, `file`
-  /// for a file.
+  /// for a file, `hello` for a connection made ahead of time.
   final List<String> requests = [];
+
+  /// The lookups among [requests].
+  List<String> get lookups => [
+    for (final request in requests)
+      if (request != 'file' && request != 'hello') request,
+  ];
+
+  /// The `params` of each lookup, in order.
+  final List<String?> params = [];
 
   /// Called before a lookup is answered; throw to act as a dead network.
   void Function()? onLookup;
 
-  YoutubeResolver resolver({DateTime Function()? now}) =>
-      YoutubeResolver(fetch: _fetch, now: now);
+  /// How long a lookup takes to be answered, by the order it was made in:
+  /// the first, the second… None for those that are not listed.
+  final List<Duration> delays = [];
+
+  YoutubeResolver resolver({DateTime Function()? now}) => YoutubeResolver(
+    fetch: _fetch,
+    now: now,
+    patience: const Duration(milliseconds: 60),
+    pause: const Duration(milliseconds: 5),
+    grace: const Duration(milliseconds: 20),
+  );
 
   Future<({int status, String body})> _fetch(
     String method,
@@ -31,15 +50,25 @@ class FakeYoutube {
     Map<String, String> headers = const {},
     String? body,
   }) async {
+    if (url.path == '/generate_204') {
+      requests.add('hello');
+      onLookup?.call();
+      return (status: 204, body: '');
+    }
     if (method == 'GET') {
       requests.add('file');
       final start = headers['Range'] == 'bytes=0-1';
-      return (status: start ? fileStatus : fileRestStatus, body: '');
+      final status = start ? fileStatus : fileRestStatus;
+      if (status < 0) throw const SocketException('connection lost');
+      return (status: status, body: '');
     }
     final request = jsonDecode(body!) as Map<String, dynamic>;
     final context = request['context'] as Map<String, dynamic>;
     final client = (context['client'] as Map<String, dynamic>)['clientName'];
     requests.add(client as String);
+    params.add(request['params'] as String?);
+    final nth = requests.where((r) => r == client).length - 1;
+    if (nth < delays.length) await Future<void>.delayed(delays[nth]);
     onLookup?.call();
     var answer =
         answers[client] ?? refused('Sign in to confirm you’re not a bot');
@@ -61,6 +90,7 @@ class FakeYoutube {
     bool live = false,
     bool indexed = true,
     int expiresInSeconds = 21540,
+    int seconds = 600,
   }) {
     final answer = _playable(
       hls: hls,
@@ -69,6 +99,8 @@ class FakeYoutube {
       live: live,
       expiresInSeconds: expiresInSeconds,
     );
+    (answer['videoDetails']! as Map<String, Object?>)['lengthSeconds'] =
+        '$seconds';
     final streams = answer['streamingData']! as Map<String, Object?>;
     if (indexed && files) {
       streams['adaptiveFormats'] = [
@@ -91,7 +123,7 @@ class FakeYoutube {
     required int expiresInSeconds,
   }) => {
     'playabilityStatus': {'status': 'OK'},
-    'videoDetails': {
+    'videoDetails': <String, Object?>{
       'title': 'A video',
       'author': 'A channel',
       'isLive': live,

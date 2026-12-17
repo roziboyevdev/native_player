@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
@@ -9,6 +10,7 @@ import 'native_player_channel.dart';
 import 'native_player_event.dart';
 import 'native_player_value.dart';
 import 'native_youtube.dart';
+import 'youtube/youtube_dash.dart';
 import 'youtube/youtube_resolver.dart';
 import 'youtube/youtube_streams.dart';
 
@@ -75,7 +77,8 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
   StreamSubscription<Map<Object?, Object?>>? _subscription;
 
   /// Files that YouTube refused to hand out to the loopback proxy.
-  StreamSubscription<(String, int)>? _refusals;
+  StreamSubscription<ChunkRefusal>? _refusals;
+  Timer? _refusalTimer;
   int? _id;
   int? _textureId;
   bool _disposed = false;
@@ -195,7 +198,7 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
     _media = media;
     _playIntent = autoPlay;
     _localError = null;
-    _youtube = null;
+    _dropYoutube();
     _update(
       value.copyWith(
         status: NativePlayerStatus.loading,
@@ -240,6 +243,20 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
   /// new one (signed URLs that expired during a long pause, for example).
   static const _youtubeRecoveryMemory = Duration(minutes: 5);
 
+  /// How long a video may stand still after YouTube refused one of its
+  /// files before that counts as the reason.
+  @visibleForTesting
+  static Duration youtubeRefusalPatience = const Duration(milliseconds: 1200);
+
+  /// How close to the part of a video that YouTube refuses the picture may
+  /// come before that part is taken care of.
+  static const _youtubeEdge = Duration(milliseconds: 400);
+
+  /// How far into the beginning of a video, which is all that YouTube
+  /// handed out, it is asked whether the rest can be had.
+  @visibleForTesting
+  static Duration youtubeBetterAfter = const Duration(seconds: 12);
+
   /// Looks the streams of a YouTube [media] up and opens the best way of
   /// playing them that has not failed yet.
   ///
@@ -257,8 +274,29 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
       return;
     }
     final session = _youtube ??= _YoutubeSession(id);
+    // Streams of which nothing can be read are replaced before the
+    // platform has failed at every one of them.
+    session.dead ??= YoutubeResolver.instance.dead.listen((streams) {
+      if (_disposed || !identical(_youtube, session)) return;
+      if (!identical(session.streams, streams)) return;
+      const message = 'YouTube refused the streams it handed out.';
+      if (_recoverYoutube(message)) return;
+      unawaited(
+        _failYoutube(_token, NativePlayerError.youtubeBlocked, message),
+      );
+    });
     try {
-      final lookup = await YoutubeResolver.instance.lookup(id);
+      // After the beginning that YouTube hands out has been played, only
+      // an answer of the other kind will do: it was asked for ahead of
+      // time, so that the video does not wait for it here.
+      final asked = session.better;
+      session.better = null;
+      final lookup =
+          await (asked ??
+              YoutubeResolver.instance.lookup(
+                id,
+                better: session.pastTheBeginning,
+              ));
       if (_disposed || token != _token) return;
       final streams = lookup.streams;
       if (streams == null) {
@@ -269,16 +307,27 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
         }, lookup.reason ?? 'YouTube handed out no streams.');
         return;
       }
+      if (streams.isLimited && session.pastTheBeginning) {
+        // The beginning has been played, and YouTube still hands out no
+        // more than that: nothing is left to play.
+        await _failYoutube(
+          token,
+          NativePlayerError.youtubeBlocked,
+          'YouTube hands out only the beginning of this video.',
+        );
+        return;
+      }
       if (!identical(session.streams, streams)) {
         session
           ..streams = streams
           ..failed.clear();
       }
-      final route = streams.routes
-          .where((r) => !session.failed.contains(r))
-          .firstOrNull;
+      final route = _youtubeRoutes(
+        media,
+        streams,
+      ).where((r) => !session.failed.contains(r)).firstOrNull;
       if (route == null) {
-        YoutubeResolver.instance.forget(id, distrust: true);
+        YoutubeResolver.instance.forget(id, distrust: !streams.isLimited);
         await _failYoutube(
           token,
           NativePlayerError.youtubeBlocked,
@@ -295,19 +344,94 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
         'startMs': value.isLive ? 0 : value.position.inMilliseconds,
         'autoPlay': _playIntent,
       });
+      if (_disposed || token != _token) return;
+      if (streams.isLimited && route == YoutubeRoute.progressive) {
+        _askForBetter(session);
+      }
     } on Object catch (error) {
       await _failYoutube(token, NativePlayerError.youtubeBlocked, '$error');
     }
   }
 
-  /// The proxy was refused a file by YouTube. A player of an HLS stream
-  /// does not fail on that: it waits and asks again, for ever. When the file
-  /// belongs to the open video, that counts as a failure of the platform.
-  void _onRefused((String, int) refusal) {
-    final (url, status) = refusal;
+  /// While the beginning of a video plays, which is all that YouTube has
+  /// handed out of it, asks for an answer of the other kind: by the time
+  /// the beginning is over, it is known whether the rest can be played.
+  void _askForBetter(_YoutubeSession session) {
+    session.betterTimer?.cancel();
+    session.betterTimer = Timer(youtubeBetterAfter, () {
+      if (_disposed || !identical(_youtube, session)) return;
+      session.better ??= YoutubeResolver.instance.lookup(
+        session.id,
+        better: true,
+      );
+    });
+  }
+
+  /// Forgets the YouTube video that was open, and what was still under
+  /// way for it.
+  void _dropYoutube() {
+    _youtube?.betterTimer?.cancel();
+    unawaited(_youtube?.dead?.cancel());
+    _youtube = null;
+    _refusalTimer?.cancel();
+    _refusalTimer = null;
+  }
+
+  /// The proxy was refused a file of the open video by YouTube: its links
+  /// have expired, or the part asked for is withheld.
+  void _onRefused(ChunkRefusal refusal) {
     final session = _youtube;
-    if (_disposed || session == null || !session.served.contains(url)) return;
-    final message = 'YouTube refused a file: HTTP $status';
+    if (_disposed || session == null) return;
+    if (!session.served.contains(refusal.url)) return;
+    session.refusal = 'YouTube refused a file: HTTP ${refusal.status}';
+    final until = refusal.until;
+    final known = session.playableUntil;
+    if (until != null && (known == null || until < known)) {
+      session.playableUntil = until;
+    }
+    _watchRefusal();
+  }
+
+  /// Acts on a file that YouTube refused, once the video has stood still
+  /// for [youtubeRefusalPatience].
+  ///
+  /// A player of an HLS stream does not always fail on a refused part: it
+  /// may wait and ask again, for ever, so the refusal has to count as its
+  /// failure. But it also reads far ahead of what it shows, and what it
+  /// has read still plays: nothing is done about a refusal while the
+  /// picture moves, or stops for a moment for a reason of its own.
+  void _watchRefusal() {
+    final session = _youtube;
+    if (session == null || session.refusal == null) {
+      _refusalTimer?.cancel();
+      _refusalTimer = null;
+      return;
+    }
+    // Where the refused part starts is known, and the picture is there:
+    // no need to let the player run into it and stand still first.
+    final until = session.playableUntil;
+    if (until != null &&
+        value.status == NativePlayerStatus.ready &&
+        value.position >= until - _youtubeEdge) {
+      _actOnRefusal();
+      return;
+    }
+    final stalled =
+        value.status == NativePlayerStatus.loading ||
+        (value.status == NativePlayerStatus.ready && value.isBuffering);
+    if (!stalled) {
+      _refusalTimer?.cancel();
+      _refusalTimer = null;
+      return;
+    }
+    _refusalTimer ??= Timer(youtubeRefusalPatience, _actOnRefusal);
+  }
+
+  void _actOnRefusal() {
+    _refusalTimer?.cancel();
+    _refusalTimer = null;
+    final message = _youtube?.refusal;
+    if (_disposed || message == null) return;
     if (_recoverYoutube(message)) return;
     unawaited(_failYoutube(_token, NativePlayerError.youtubeBlocked, message));
   }
@@ -397,12 +521,49 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
         'audioUrl': audio == null ? null : await proxy.wrap(audio),
       };
     }
+    final adaptive = quality.hasAudio
+        ? const <YoutubeQuality>[]
+        : streams.adaptive(maxHeight);
+    if (adaptive.isNotEmpty) {
+      // Picture and sound in separate files cut into fragments: described
+      // by a manifest, ExoPlayer starts with a few fragments of the file
+      // that suits the connection, and changes the quality as it goes.
+      final manifest = youtubeDashManifest(streams, adaptive);
+      return {
+        ...common,
+        'uri': Uri.dataFromString(
+          manifest,
+          mimeType: 'application/dash+xml',
+          encoding: utf8,
+          base64: true,
+        ).toString(),
+        'mimeType': 'application/dash+xml',
+        'audioUrl': null,
+        'chunkSize': ChunkProxy.defaultChunkSize,
+      };
+    }
     return {
       ...common,
       'uri': quality.url,
       'audioUrl': audio,
       'chunkSize': ChunkProxy.defaultChunkSize,
     };
+  }
+
+  /// The ways of playing [streams], the one that starts soonest first.
+  ///
+  /// Files cut into fragments start with a list of a kilobyte or two and
+  /// the first fragments. YouTube's own manifest names every fragment of
+  /// every quality, hundreds of kilobytes to read before the first picture,
+  /// so it comes second: for when the files stop working.
+  List<YoutubeRoute> _youtubeRoutes(NativeMedia media, YoutubeStreams streams) {
+    final routes = streams.routes;
+    if (streams.adaptive(media.maxHeight ?? 1080).isEmpty) return routes;
+    return [
+      YoutubeRoute.progressive,
+      for (final route in routes)
+        if (route != YoutubeRoute.progressive) route,
+    ];
   }
 
   /// The platform failed to play the open media. When that is a YouTube
@@ -425,18 +586,28 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
     session
       ..lastFailure = message
       // The files of the way that failed are no longer watched.
-      ..served = const {};
+      ..served = const {}
+      ..refusal = null
+      ..playableUntil = null;
     final failed = session.route;
     if (failed != null) session.failed.add(failed);
     final streams = session.streams;
+    final limited = streams?.isLimited ?? false;
+    if (failed == YoutubeRoute.progressive && limited) {
+      // The end of the part that YouTube hands out was reached.
+      session
+        ..pastTheBeginning = true
+        ..betterTimer?.cancel();
+    }
     final routeLeft =
         streams != null &&
         streams.routes.any((r) => !session.failed.contains(r));
     final exhausted = session.recoveries >= _youtubeRecoveries;
     if (!routeLeft || exhausted) {
-      // Every way these streams offer has failed: YouTube is asked again,
-      // another client first.
-      YoutubeResolver.instance.forget(session.id, distrust: true);
+      // Every way these streams offer has failed: YouTube is asked again.
+      // Another client first, unless these were the limited kind, which
+      // every client is handed alike.
+      YoutubeResolver.instance.forget(session.id, distrust: !limited);
     }
     if (exhausted) return false;
     session
@@ -461,6 +632,9 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
   Future<void> _failYoutube(int token, String code, String message) async {
     if (_disposed || token != _token) return;
     final error = NativePlayerError(code: code, message: message);
+    _youtube?.betterTimer?.cancel();
+    _refusalTimer?.cancel();
+    _refusalTimer = null;
     _localError = error;
     _playIntent = false;
     _update(
@@ -485,7 +659,7 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
     _media = null;
     _playIntent = false;
     _localError = null;
-    _youtube = null;
+    _dropYoutube();
     _update(
       value.copyWith(
         status: NativePlayerStatus.idle,
@@ -634,6 +808,7 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
           }
         }
         _update(next);
+        _watchRefusal();
       case 'completed':
         _events.add(const NativePlayerCompletedEvent());
       case 'error':
@@ -712,6 +887,7 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
     // waiting for them would only delay the release of the native player.
     unawaited(_subscription?.cancel());
     unawaited(_refusals?.cancel());
+    _dropYoutube();
     final id = _id;
     _value.dispose();
     unawaited(_events.close());
@@ -738,8 +914,23 @@ class _YoutubeSession {
   /// The ways of playing [streams] that the platform failed at.
   final Set<YoutubeRoute> failed = {};
 
-  /// The files the loopback proxy serves for the open way of playing.
+  /// The files the loopback proxy serves for the open way of playing, and
+  /// what YouTube said when it refused one of them.
   Set<String> served = const {};
+  String? refusal;
+
+  /// Where the part of the video that YouTube refuses starts, once known.
+  Duration? playableUntil;
+
+  /// Whether files of which only the beginning is handed out were played
+  /// up to where they are refused, and the answer of the other kind that
+  /// was asked for while they played.
+  bool pastTheBeginning = false;
+  Future<YoutubeLookup>? better;
+  Timer? betterTimer;
+
+  /// Listens for [streams] turning out to be unreadable.
+  StreamSubscription<YoutubeStreams>? dead;
 
   int recoveries = 0;
   DateTime? recoveredAt;

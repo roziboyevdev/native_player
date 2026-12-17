@@ -1,3 +1,8 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import 'chunk_proxy.dart';
 import 'youtube/youtube_resolver.dart';
 
 /// Helpers around `NativeMedia.youtube`.
@@ -43,7 +48,23 @@ abstract final class NativeYoutube {
   static Future<bool> prefetch(String video) async {
     final id = videoId(video);
     if (id == null) return false;
+    _startProxy();
     final lookup = await YoutubeResolver.instance.lookup(id);
     return lookup.streams != null;
+  }
+
+  /// Gets ready for the first YouTube video before it is known which one
+  /// that will be: connects to YouTube, so that the video does not wait
+  /// for that. Call it when a screen with YouTube videos is about to open,
+  /// or when the app starts. Never throws.
+  static Future<void> warmUp() {
+    _startProxy();
+    return YoutubeResolver.instance.warmUp();
+  }
+
+  /// On iOS the files of a video are played through a local server.
+  static void _startProxy() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    unawaited(ChunkProxyHost.instance.warmUp());
   }
 }

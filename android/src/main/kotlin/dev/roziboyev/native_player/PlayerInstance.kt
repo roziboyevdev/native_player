@@ -248,6 +248,9 @@ internal class PlayerInstance(
 
         val item = MediaItem.Builder()
             .setUri(uriOf(media))
+            // Stated when the address does not tell: a manifest handed over
+            // as it is, in a `data:` URI.
+            .setMimeType(media["mimeType"] as? String)
             .setMediaMetadata(metadata)
             .build()
         val video = factory.createMediaSource(item)

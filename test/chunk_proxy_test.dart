@@ -33,9 +33,11 @@ Future<HttpServer> _upstream(
   Uint8List bytes, {
   required int limit,
   int? handedOut,
+  List<String>? asked,
 }) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   server.listen((request) async {
+    asked?.add(request.headers.value(HttpHeaders.rangeHeader) ?? '');
     final match = RegExp(r'bytes=(\d+)-(\d*)')
         .firstMatch(request.headers.value(HttpHeaders.rangeHeader) ?? '');
     final start = int.parse(match?.group(1) ?? '0');
@@ -87,7 +89,8 @@ void main() {
 
   setUp(() async {
     upstream = await _upstream(bytes, limit: 4 * 1024 * 1024);
-    proxy = ChunkProxy();
+    // What upstream refuses, the player is told at once here.
+    proxy = ChunkProxy(refusalHold: Duration.zero);
   });
 
   tearDown(() async {
@@ -382,7 +385,10 @@ void main() {
       await files.close(force: true);
       files = await _upstream(file, limit: 1 << 20, handedOut: 50);
       final refused = <(String, int)>[];
-      final watched = ChunkProxy(onRefused: (url, s) => refused.add((url, s)));
+      final watched = ChunkProxy(
+        onRefused: (r) => refused.add((r.url, r.status)),
+        refusalHold: Duration.zero,
+      );
       addTearDown(watched.close);
       final video = track('small', height: 360);
       final master = await watched.playlist(
@@ -394,7 +400,88 @@ void main() {
 
       final (response, _) = await _get('${Uri.parse(master).resolve(media)}');
       expect(response.statusCode, HttpStatus.badGateway);
-      expect(refused, [(video.url, HttpStatus.forbidden)]);
+      expect(refused, contains((video.url, HttpStatus.forbidden)));
+    });
+
+    test('the lists of the sound and of the first video are read ahead of '
+        'the player', () async {
+      await files.close(force: true);
+      final asked = <String>[];
+      files = await _upstream(file, limit: 1 << 20, asked: asked);
+      await proxy.playlist(
+        videos: [track('small', height: 360), track('large', height: 720)],
+        audio: track('sound', mime: 'audio%2Fmp4'),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      // Not that of the second video: it may never be played.
+      expect(asked, List.filled(2, 'bytes=100-${100 + index.length - 1}'));
+    });
+
+    test('a refused fragment tells where the playable part ends, and the '
+        'player is kept waiting', () async {
+      await files.close(force: true);
+      final first = 100 + index.length;
+      final asked = <String>[];
+      // The first two fragments are handed out, the third is not.
+      files = await _upstream(
+        file,
+        limit: 1 << 20,
+        handedOut: first + 3000,
+        asked: asked,
+      );
+      final refused = <ChunkRefusal>[];
+      final watched = ChunkProxy(
+        onRefused: refused.add,
+        refusalHold: const Duration(milliseconds: 300),
+      );
+      addTearDown(watched.close);
+      final video = track('small', height: 360);
+      final master = await watched.playlist(
+        videos: [video],
+        audio: track('sound', mime: 'audio%2Fmp4'),
+      );
+      final (_, body) = await _get(master);
+      final media = String.fromCharCodes(body).trim().split('\n').last;
+      final (playlist, lines) = await _get(
+        '${Uri.parse(master).resolve(media)}',
+      );
+      expect(playlist.statusCode, HttpStatus.ok);
+      final name = String.fromCharCodes(lines)
+          .split('\n')
+          .firstWhere((line) => line.endsWith('.mp4'));
+      final fragment = '${Uri.parse(master).resolve(name)}';
+      final (served, _) = await _get(
+        fragment,
+        range: 'bytes=${first + 1000}-${first + 2999}',
+      );
+      expect(served.statusCode, HttpStatus.partialContent);
+      expect(refused, isEmpty);
+
+      final watch = Stopwatch()..start();
+      final answer = _get(
+        fragment,
+        range: 'bytes=${first + 3000}-${first + 4499}',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      // Known at once: the third fragment starts after the first two.
+      expect(refused.single.url, video.url);
+      expect(refused.single.status, HttpStatus.forbidden);
+      expect(refused.single.until, const Duration(milliseconds: 10010));
+      // To the player the fragment is merely slow to come.
+      final (response, _) = await answer;
+      expect(response.statusCode, HttpStatus.forbidden);
+      expect(watch.elapsedMilliseconds, greaterThanOrEqualTo(280));
+
+      // Upstream is not asked for it again and again.
+      final before = asked.length;
+      final (again, _) = await _get(
+        fragment,
+        range: 'bytes=${first + 3000}-${first + 4499}',
+      );
+      expect(again.statusCode, HttpStatus.forbidden);
+      expect(asked, hasLength(before));
+      expect(refused, hasLength(2));
     });
 
     test('the shared proxy makes such a stream too', () async {
@@ -412,7 +499,10 @@ void main() {
     await upstream.close(force: true);
     upstream = await _upstream(bytes, limit: 4 << 20, handedOut: 2 << 20);
     final refused = <(String, int)>[];
-    final watched = ChunkProxy(onRefused: (url, s) => refused.add((url, s)));
+    final watched = ChunkProxy(
+      onRefused: (r) => refused.add((r.url, r.status)),
+      refusalHold: Duration.zero,
+    );
     addTearDown(watched.close);
     final url = await watched.wrap(source());
 

@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'native_player'
-  s.version          = '0.2.0'
+  s.version          = '0.3.0'
   s.summary          = 'A video player on AVPlayer with picture-in-picture and background playback.'
   s.description      = <<-DESC
 A Flutter video player backed by AVPlayer, with seamless picture-in-picture and

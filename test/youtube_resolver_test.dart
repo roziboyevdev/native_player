@@ -65,7 +65,7 @@ void main() {
       expect(streams.artworkUrl, 'https://i.ytimg.com/large.jpg');
       expect(streams.isLive, isFalse);
       // Asked twice at once; with the manifest, no file needs checking.
-      expect(youtube.requests, ['IOS', 'IOS']);
+      expect(youtube.lookups, ['IOS', 'IOS']);
     });
 
     test('files are H.264, one per height, without ciphered ones', () async {
@@ -104,52 +104,136 @@ void main() {
       expect(streams.pick(144)!.height, 360);
     });
 
-    test('the manifest is asked for again until it is offered', () async {
-      // Without it only the beginning of the files is handed out.
-      youtube
-        ..answers['IOS'] = [
-          FakeYoutube.playable(hls: false),
-          FakeYoutube.playable(hls: false),
-          FakeYoutube.playable(hls: false),
-          FakeYoutube.playable(),
-        ]
-        ..fileRestStatus = HttpStatus.forbidden;
+    test('the manifest is asked for twice at once: one may be lucky', () async {
+      youtube.answers['IOS'] = [
+        FakeYoutube.playable(hls: false),
+        FakeYoutube.playable(),
+      ];
       final streams = (await youtube.resolver().lookup('aqz-KE-bpKQ')).streams!;
 
       expect(streams.hlsUrl, isNotNull);
       expect(streams.isLimited, isFalse);
-      expect(youtube.requests, ['IOS', 'IOS', 'file', 'file', 'IOS', 'IOS']);
+      expect(youtube.lookups, ['IOS', 'IOS']);
     });
 
-    test('files that are handed out whole need no manifest', () async {
-      // A short video, for one.
-      youtube.answers['IOS'] = FakeYoutube.playable(hls: false);
-      final streams = (await youtube.resolver().lookup('aqz-KE-bpKQ')).streams!;
-
-      expect(streams.isLimited, isFalse);
-      expect(youtube.requests, ['IOS', 'IOS', 'file']);
+    test('the streams are asked for as for a video played in place', () async {
+      youtube.answers['IOS'] = FakeYoutube.playable();
+      await youtube.resolver().lookup('aqz-KE-bpKQ');
+      // Without it YouTube hands out only the first minute of a video.
+      expect(youtube.params, ['2AMB', '2AMB']);
     });
 
-    test('files handed out only in part are the last resort', () async {
+    test('streams of which nothing can be read are forgotten', () async {
+      youtube
+        ..answers['IOS'] = FakeYoutube.playable()
+        ..fileStatus = HttpStatus.forbidden
+        ..fileRestStatus = HttpStatus.forbidden;
+      final resolver = youtube.resolver();
+      final dead = <YoutubeStreams>[];
+      resolver.dead.listen(dead.add);
+      final streams = (await resolver.lookup('aqz-KE-bpKQ')).streams!;
+      await pumpEventQueue();
+      expect(dead.single, same(streams));
+
+      // A bad answer of a good client: it is asked again, first.
+      youtube
+        ..requests.clear()
+        ..fileStatus = HttpStatus.partialContent
+        ..fileRestStatus = HttpStatus.partialContent;
+      final next = (await resolver.lookup('aqz-KE-bpKQ')).streams!;
+      expect(next, isNot(same(streams)));
+      expect(youtube.lookups, ['IOS', 'IOS']);
+      await pumpEventQueue();
+      expect(dead, hasLength(1));
+    });
+
+    test('a connection that fails says nothing about the streams', () async {
+      youtube.answers['IOS'] = FakeYoutube.playable();
+      final resolver = youtube.resolver();
+      final dead = <YoutubeStreams>[];
+      resolver.dead.listen(dead.add);
+      youtube.fileStatus = -1;
+      final streams = (await resolver.lookup('aqz-KE-bpKQ')).streams!;
+      await pumpEventQueue();
+
+      expect(dead, isEmpty);
+      expect((await resolver.lookup('aqz-KE-bpKQ')).streams, same(streams));
+    });
+
+    test('files without the manifest are handed over at once', () async {
+      // Of such files, as good as always only the beginning is handed out.
       youtube
         ..answers['IOS'] = FakeYoutube.playable(hls: false)
         ..fileRestStatus = HttpStatus.forbidden;
-      final resolver = youtube.resolver();
+      var now = DateTime(2026);
+      final resolver = youtube.resolver(now: () => now);
       final streams = (await resolver.lookup('aqz-KE-bpKQ')).streams!;
 
       expect(streams.isLimited, isTrue);
       expect(streams.routes, [YoutubeRoute.progressive]);
-      // Every round was tried, and the other clients, before settling.
-      expect(youtube.requests.where((r) => r == 'IOS'), hasLength(6));
-      expect(youtube.requests, containsAll(['ANDROID_VR', 'ANDROID']));
+      // No other client was asked: they are handed the same. The files are
+      // read only to find out, behind the back of the video.
+      expect(youtube.requests, ['IOS', 'IOS', 'file', 'file']);
+      await pumpEventQueue();
 
-      // They are not kept: the next lookup may be luckier.
-      youtube
-        ..requests.clear()
-        ..answers['IOS'] = FakeYoutube.playable();
+      // Kept for what was looked up ahead of time to be opened...
+      youtube.requests.clear();
+      now = now.add(const Duration(minutes: 1));
+      expect((await resolver.lookup('aqz-KE-bpKQ')).streams, same(streams));
+      expect(youtube.lookups, isEmpty);
+
+      // ...and not for long: the next answer may be of the other kind.
+      now = now.add(const Duration(minutes: 2));
+      youtube.answers['IOS'] = FakeYoutube.playable();
       final next = (await resolver.lookup('aqz-KE-bpKQ')).streams!;
       expect(next.isLimited, isFalse);
       expect(next.hlsUrl, isNotNull);
+    });
+
+    test('a better answer than the beginning is asked for on demand', () async {
+      youtube
+        ..answers['IOS'] = FakeYoutube.playable(hls: false)
+        ..fileRestStatus = HttpStatus.forbidden;
+      final resolver = youtube.resolver();
+      final limited = (await resolver.lookup('aqz-KE-bpKQ')).streams!;
+      expect(limited.isLimited, isTrue);
+      await pumpEventQueue();
+
+      youtube
+        ..requests.clear()
+        ..answers['IOS'] = FakeYoutube.playable();
+      final better = await resolver.lookup('aqz-KE-bpKQ', better: true);
+      expect(better.streams!.hlsUrl, isNotNull);
+      expect(youtube.lookups, ['IOS', 'IOS']);
+
+      // Good streams are good enough.
+      youtube.requests.clear();
+      final again = await resolver.lookup('aqz-KE-bpKQ', better: true);
+      expect(again.streams, same(better.streams));
+      expect(youtube.lookups, isEmpty);
+    });
+
+    test('files that turn out to be whole are remembered as such', () async {
+      youtube.answers['IOS'] = FakeYoutube.playable(hls: false);
+      final resolver = youtube.resolver();
+      expect((await resolver.lookup('aqz-KE-bpKQ')).streams!.isLimited, isTrue);
+      await pumpEventQueue();
+
+      youtube.requests.clear();
+      final streams = (await resolver.lookup('aqz-KE-bpKQ')).streams!;
+      expect(streams.isLimited, isFalse);
+      expect(streams.duration, const Duration(minutes: 10));
+      expect(youtube.lookups, isEmpty);
+    });
+
+    test('the files of a short video are whole in any case', () async {
+      youtube
+        ..answers['IOS'] = FakeYoutube.playable(hls: false, seconds: 30)
+        ..fileRestStatus = HttpStatus.forbidden;
+      final streams = (await youtube.resolver().lookup('aqz-KE-bpKQ')).streams!;
+
+      expect(streams.isLimited, isFalse);
+      expect(youtube.lookups, ['IOS', 'IOS']);
     });
 
     test('files cut into fragments say where their list is', () async {
@@ -195,26 +279,28 @@ void main() {
       final lookup = await resolver.lookup('aqz-KE-bpKQ');
 
       expect(lookup.streams!.client, 'ANDROID_VR');
-      // Its files were checked before they were handed out.
-      expect(youtube.requests, ['IOS', 'IOS', 'ANDROID_VR', 'file']);
+      expect(youtube.lookups, ['IOS', 'IOS', 'ANDROID', 'ANDROID_VR']);
+      await pumpEventQueue();
 
       // The one that answered is asked first from now on.
       youtube.requests.clear();
       await resolver.lookup('dQw4w9WgXcQ');
-      expect(youtube.requests, ['ANDROID_VR', 'file']);
+      expect(youtube.lookups, ['ANDROID_VR']);
     });
 
-    test('one whose files are refused does not count', () async {
+    test('one whose files cannot be read at all is asked last', () async {
       youtube
         ..answers['IOS'] = FakeYoutube.playable(hls: false)
+        ..answers['ANDROID_VR'] = FakeYoutube.playable(hls: false)
         ..fileStatus = HttpStatus.forbidden
         ..fileRestStatus = HttpStatus.forbidden;
-      final lookup = await youtube.resolver().lookup('aqz-KE-bpKQ');
+      final resolver = youtube.resolver();
+      expect((await resolver.lookup('aqz-KE-bpKQ')).streams!.client, 'IOS');
+      await pumpEventQueue();
 
-      expect(lookup.streams, isNull);
-      expect(lookup.failure, YoutubeFailure.blocked);
-      // Not a matter of luck: it was not asked again.
-      expect(youtube.requests.where((r) => r == 'IOS'), hasLength(2));
+      // Found out behind the back of the video: forgotten, and distrusted.
+      final next = await resolver.lookup('aqz-KE-bpKQ');
+      expect(next.streams!.client, 'ANDROID_VR');
     });
 
     test('one that is distrusted is asked last', () async {
@@ -253,15 +339,64 @@ void main() {
       final lookup = await youtube.resolver().lookup('aqz-KE-bpKQ');
 
       expect(lookup.failure, YoutubeFailure.blocked);
-      expect(youtube.requests, ['IOS', 'IOS', 'ANDROID_VR', 'ANDROID']);
+      expect(youtube.lookups, ['IOS', 'IOS', 'ANDROID', 'ANDROID_VR']);
     });
 
-    test('a dead network is not asked three times', () async {
+    test('a dead network is asked once more, and no other client', () async {
       youtube.onLookup = () => throw const SocketException('offline');
       final lookup = await youtube.resolver().lookup('aqz-KE-bpKQ');
 
       expect(lookup.failure, YoutubeFailure.network);
-      expect(youtube.requests, ['IOS', 'IOS']);
+      expect(youtube.lookups, ['IOS', 'IOS', 'IOS']);
+    });
+
+    test('a connection that has just come up is given a second try', () async {
+      var dead = 2;
+      youtube
+        ..answers['IOS'] = FakeYoutube.playable()
+        ..onLookup = () {
+          if (dead-- > 0) throw const SocketException('no route');
+        };
+      final lookup = await youtube.resolver().lookup('aqz-KE-bpKQ');
+
+      expect(lookup.streams, isNotNull);
+      expect(youtube.lookups, ['IOS', 'IOS', 'IOS']);
+    });
+
+    test('a connection that hangs is not waited for', () async {
+      // Both requests hang; the one sent meanwhile is answered.
+      youtube
+        ..answers['IOS'] = FakeYoutube.playable()
+        ..delays.addAll(const [Duration(seconds: 3), Duration(seconds: 3)]);
+      final watch = Stopwatch()..start();
+      final lookup = await youtube.resolver().lookup('aqz-KE-bpKQ');
+
+      expect(lookup.streams, isNotNull);
+      expect(youtube.lookups, ['IOS', 'IOS', 'IOS']);
+      expect(watch.elapsedMilliseconds, lessThan(1000));
+    });
+
+    test('one slow answer does not hold the other up for long', () async {
+      youtube
+        ..answers['IOS'] = FakeYoutube.playable(hls: false)
+        ..delays.addAll(const [Duration.zero, Duration(seconds: 3)]);
+      final watch = Stopwatch()..start();
+      final lookup = await youtube.resolver().lookup('aqz-KE-bpKQ');
+
+      expect(lookup.streams, isNotNull);
+      expect(watch.elapsedMilliseconds, lessThan(1000));
+    });
+
+    test('a dead network is forgiven sooner than a refusal', () async {
+      var now = DateTime(2026, 12, 17, 12);
+      youtube.onLookup = () => throw const SocketException('offline');
+      final resolver = youtube.resolver(now: () => now);
+      await resolver.lookup('aqz-KE-bpKQ');
+      await resolver.lookup('dQw4w9WgXcQ');
+      expect(resolver.available, isFalse);
+
+      now = now.add(const Duration(seconds: 30));
+      expect(resolver.available, isTrue);
     });
 
     test(
@@ -277,7 +412,7 @@ void main() {
         youtube.requests.clear();
         final refused = await resolver.lookup('jNQXAC9IVRw');
         expect(refused.failure, YoutubeFailure.blocked);
-        expect(youtube.requests, isEmpty);
+        expect(youtube.lookups, isEmpty);
 
         // Later YouTube is asked again, and an answer ends the block.
         now = now.add(const Duration(minutes: 3));
@@ -297,12 +432,12 @@ void main() {
       final first = await resolver.lookup('aqz-KE-bpKQ');
       final second = await resolver.lookup('aqz-KE-bpKQ');
       expect(second.streams, same(first.streams));
-      expect(youtube.requests, ['IOS', 'IOS']);
+      expect(youtube.lookups, ['IOS', 'IOS']);
 
       // Half an hour before the signature runs out they are not good enough.
       now = now.add(const Duration(seconds: 21540 - 1700));
       await resolver.lookup('aqz-KE-bpKQ');
-      expect(youtube.requests, hasLength(4));
+      expect(youtube.lookups, hasLength(4));
     });
 
     test('lookups that overlap share one request', () async {
@@ -314,7 +449,7 @@ void main() {
         resolver.lookup('aqz-KE-bpKQ'),
       ]);
       expect(both[0].streams, same(both[1].streams));
-      expect(youtube.requests, ['IOS', 'IOS']);
+      expect(youtube.lookups, ['IOS', 'IOS']);
     });
 
     test('a forgotten video is looked up again', () async {
@@ -324,7 +459,7 @@ void main() {
       resolver.forget('aqz-KE-bpKQ');
       await resolver.lookup('aqz-KE-bpKQ');
 
-      expect(youtube.requests, hasLength(4));
+      expect(youtube.lookups, hasLength(4));
     });
   });
 }

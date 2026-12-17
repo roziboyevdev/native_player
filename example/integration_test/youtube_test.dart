@@ -22,22 +22,29 @@ void main() {
   late NativePlayer player;
   late List<NativePlayerEvent> events;
 
-  /// YouTube answers the same request in two ways, at random: with the
-  /// adaptive manifest and files that can be read whole, or without the
-  /// manifest and with files of which only the beginning is handed out.
-  /// One answer of each kind, as far as YouTube gave them.
+  /// YouTube answers in two ways: with the adaptive manifest and files that
+  /// can be read whole, when the streams are asked for the way the player
+  /// asks; or without the manifest and with files of which only the first
+  /// minute is handed out, when they are asked for plainly. One answer of
+  /// each kind, as far as YouTube gave them.
   Map<String, dynamic>? whole;
   Map<String, dynamic>? limited;
 
   Future<void> collectAnswers() async {
     if (whole != null && limited != null) return;
-    final resolver = YoutubeResolver(
+    YoutubeResolver collecting({required bool plainly}) => YoutubeResolver(
       fetch: (method, url, {headers = const {}, body}) async {
+        var sent = body;
+        if (plainly && method == 'POST') {
+          final request = jsonDecode(body!) as Map<String, dynamic>
+            ..remove('params');
+          sent = jsonEncode(request);
+        }
         final response = await YoutubeResolver.send(
           method,
           url,
           headers: headers,
-          body: body,
+          body: sent,
         );
         if (method == 'POST' && response.status == 200) {
           final json = jsonDecode(response.body) as Map<String, dynamic>;
@@ -45,7 +52,7 @@ void main() {
           if (streams is Map && json['playabilityStatus']?['status'] == 'OK') {
             if (streams['hlsManifestUrl'] != null) {
               whole ??= json;
-            } else if (streams['adaptiveFormats'] != null) {
+            } else if (streams['adaptiveFormats'] != null && plainly) {
               limited ??= json;
             }
           }
@@ -53,9 +60,13 @@ void main() {
         return response;
       },
     );
-    for (var i = 0; i < 6 && (whole == null || limited == null); i++) {
+    for (var i = 0; i < 3 && whole == null; i++) {
+      final resolver = collecting(plainly: false);
       await resolver.lookup('aqz-KE-bpKQ');
-      resolver.forget('aqz-KE-bpKQ');
+    }
+    for (var i = 0; i < 3 && limited == null; i++) {
+      final resolver = collecting(plainly: true);
+      await resolver.lookup('aqz-KE-bpKQ');
     }
   }
 
@@ -187,39 +198,43 @@ void main() {
   testWidgets('a video plays from its files, in small ranges', (tester) async {
     await collectAnswers();
     if (whole == null) return markTestSkipped('YouTube offered no manifest.');
-    // No manifest: only the files are left.
+    // No manifest: only the files are left. On iOS they are played through
+    // the loopback proxy, on Android with a manifest made up on the spot.
     YoutubeResolver.instance = answering([
       edited(whole!, (s) => s.remove('hlsManifestUrl')),
     ]);
     await plays(tester);
   });
 
-  testWidgets('when the manifest is refused, the files take over', (
+  testWidgets('streams that cannot be read are replaced by a new answer', (
     tester,
   ) async {
     await collectAnswers();
     if (whole == null) return markTestSkipped('YouTube offered no manifest.');
-    YoutubeResolver.instance = answering([
-      edited(
-        whole!,
-        (s) => s['hlsManifestUrl'] = 'https://manifest.googlevideo.com/api/manifest/hls_variant/gone.m3u8',
-      ),
-    ]);
+    // Now and then YouTube hands out files that it then refuses. The first
+    // answer is such a one, for each of the two requests of a lookup.
+    final refused = edited(whole!, (s) {
+      for (final format in s['adaptiveFormats'] as List) {
+        final url = (format as Map<String, dynamic>)['url'];
+        if (url is String) {
+          format['url'] = url.replaceFirst(RegExp('([?&]sig=)[^&]+'), r'$1AA');
+        }
+      }
+    });
+    YoutubeResolver.instance = answering([refused, refused, whole!]);
     await plays(tester);
   });
 
-  testWidgets('files handed out only in part start the video, and the '
-      'manifest takes over where they end', (tester) async {
+  testWidgets('files handed out only in part start the video, and a better '
+      'answer takes over where they end', (tester) async {
     await collectAnswers();
     if (whole == null || limited == null) {
       return markTestSkipped('YouTube gave only one kind of answer.');
     }
-    // Every round of the first lookup is answered without the manifest (and
-    // so are the other clients); the lookup after that gets it.
-    YoutubeResolver.instance = answering([
-      for (var i = 0; i < 8; i++) limited!,
-      whole!,
-    ]);
+    // The two requests of the first lookup are answered with files of which
+    // only the first minute can be read; the lookup at the end of that
+    // minute (the seek, here) gets the other kind.
+    YoutubeResolver.instance = answering([limited!, limited!, whole!]);
     await plays(tester);
   });
 

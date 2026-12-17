@@ -2,7 +2,7 @@ name: native_player
 description: >-
   A video player on AVPlayer (iOS) and Media3 ExoPlayer (Android) with seamless
   picture-in-picture and background playback that you can switch on and off.
-version: 0.2.0
+version: 0.3.0
 repository: https://github.com/roziboyevdev/native_player
 issue_tracker: https://github.com/roziboyevdev/native_player/issues
 

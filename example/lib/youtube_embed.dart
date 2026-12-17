@@ -8,10 +8,18 @@ import 'package:youtube_player_iframe/youtube_player_iframe.dart';
 /// native player offers: no picture-in-picture, no background playback, no
 /// system controls.
 class YoutubeEmbed extends StatefulWidget {
-  const YoutubeEmbed({super.key, required this.videoId});
+  const YoutubeEmbed({
+    super.key,
+    required this.videoId,
+    this.startAt = Duration.zero,
+  });
 
   /// The id of the video, as `NativeYoutube.videoId` gives it.
   final String videoId;
+
+  /// Where the video starts: where the native player stopped, when it could
+  /// play only the beginning of the video.
+  final Duration startAt;
 
   @override
   State<YoutubeEmbed> createState() => _YoutubeEmbedState();
@@ -22,6 +30,7 @@ class _YoutubeEmbedState extends State<YoutubeEmbed> {
       YoutubePlayerController.fromVideoId(
         videoId: widget.videoId,
         autoPlay: true,
+        startSeconds: widget.startAt.inMilliseconds / 1000,
         params: const YoutubePlayerParams(
           playsInline: true,
           strictRelatedVideos: true,

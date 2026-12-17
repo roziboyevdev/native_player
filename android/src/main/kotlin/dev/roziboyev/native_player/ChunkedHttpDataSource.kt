@@ -11,6 +11,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import java.io.IOException
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -21,6 +22,11 @@ import kotlin.math.min
  * position to its end in one request. This source answers that request by
  * making as many small ones as it takes, one after the other, over the same
  * connection.
+ *
+ * Of some files YouTube hands out only the beginning, and it refuses a range
+ * that reaches past that part as a whole. A refused range is therefore asked
+ * for again in smaller pieces, so that the part that is handed out is read
+ * to its end, to within [MIN_CHUNK] bytes.
  */
 internal class ChunkedHttpDataSource(
     private val upstream: HttpDataSource,
@@ -28,6 +34,9 @@ internal class ChunkedHttpDataSource(
 ) : DataSource {
 
     private var spec: DataSpec? = null
+
+    /** The size of the ranges asked for: [chunkSize] until one is refused. */
+    private var size = chunkSize
 
     /** Where the next byte comes from, in the resource. */
     private var position = 0L
@@ -96,11 +105,22 @@ internal class ChunkedHttpDataSource(
 
     private fun openChunk() {
         val spec = checkNotNull(spec)
-        val wanted =
-            if (end == C.LENGTH_UNSET.toLong()) chunkSize else min(chunkSize, end - position)
-        val opened = upstream.open(
-            spec.buildUpon().setPosition(position).setLength(wanted).build(),
-        )
+        var wanted = if (end == C.LENGTH_UNSET.toLong()) size else min(size, end - position)
+        var opened: Long
+        while (true) {
+            try {
+                opened = upstream.open(
+                    spec.buildUpon().setPosition(position).setLength(wanted).build(),
+                )
+                break
+            } catch (error: HttpDataSource.InvalidResponseCodeException) {
+                if (error.responseCode != 403 || wanted <= MIN_CHUNK) throw error
+                // The end of the part that is handed out is near: the ranges
+                // stay small from here on.
+                size = max(MIN_CHUNK, wanted / 4)
+                wanted = min(wanted, size)
+            }
+        }
         chunkOpen = true
         chunkRead = 0L
         chunkRemaining = if (opened == C.LENGTH_UNSET.toLong()) wanted else min(opened, wanted)
@@ -120,6 +140,10 @@ internal class ChunkedHttpDataSource(
     override fun close() {
         chunkRemaining = 0L
         closeChunk()
+    }
+
+    private companion object {
+        const val MIN_CHUNK = 64L * 1024
     }
 
     class Factory(

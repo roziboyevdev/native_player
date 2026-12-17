@@ -117,7 +117,14 @@ class _PlayerPageState extends State<PlayerPage> {
     // Without a connection the embedded player has nothing to show either.
     if (error.code == NativePlayerError.youtubeNetwork) return null;
     final id = NativeYoutube.videoId(media.uri);
-    return id == null ? null : YoutubeEmbed(key: ValueKey(id), videoId: id);
+    if (id == null) return null;
+    // From where the native player got to: it keeps the position when
+    // YouTube hands out only the beginning of a video.
+    return YoutubeEmbed(
+      key: ValueKey(id),
+      videoId: id,
+      startAt: value.position,
+    );
   }
 
   @override

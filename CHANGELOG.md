@@ -1,3 +1,34 @@
+## 0.3.0
+
+YouTube videos start sooner and play to their end in the native player on
+networks where 0.2.0 fell back to `youtube_blocked` after about a minute.
+
+* The streams are asked for the way YouTube's own apps ask for a video that
+  plays in a feed. Asked plainly, YouTube had begun to hand out only the
+  first minute of a video and no adaptive stream.
+* The lookup is sent twice at once and the first good answer is taken; a
+  connection that does not answer is tried once more instead of failing the
+  video. A network failure no longer switches YouTube off for two minutes
+  (`NativeYoutube.isAvailable`): twenty seconds, and only blocks count for
+  the longer pause.
+* The video's files are played first, as one adaptive stream: on Android
+  with a DASH manifest made up on the device, on iOS as before through the
+  loopback server. They show the first picture sooner than YouTube's HLS
+  manifest, which is now the second way.
+* Streams that YouTube hands out and then refuses are found out in the
+  background and replaced before the player has failed at them.
+* When only the beginning of a video is handed out, it is played at once
+  and the rest is asked for meanwhile. If it cannot be had, the player stops
+  where the beginning ends with `youtube_blocked` and keeps
+  `value.position`, so an embedded player can continue from there. On iOS
+  the loopback server no longer makes AVPlayer rewind and replay at that
+  point.
+* `NativeYoutube.warmUp()`: connects to YouTube (and starts the loopback
+  server on iOS) before the first video is opened. `NativeYoutube.prefetch`
+  starts that server too.
+* Android: a file range that YouTube refuses is asked for again in smaller
+  pieces, so the part that is handed out is played to its end.
+
 ## 0.2.0
 
 * `NativeMedia.youtube`: YouTube videos played by the native player itself,
