@@ -1,5 +1,11 @@
 import 'dart:async';
 
+// Flutter marks this library deprecated in favour of package:material_ui.
+// It stays on purpose: almost every app still builds on it, and the widgets
+// of material_ui are other classes (Theme, Material, MaterialLocalizations),
+// so the controls would not find an app's theme or localizations. Moving
+// over follows once apps have.
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 

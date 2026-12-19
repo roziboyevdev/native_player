@@ -1,3 +1,16 @@
+## 0.4.3
+
+* Keeps `package:flutter/material.dart`, which the latest Flutter marks
+  deprecated in favour of `package:material_ui`: the widgets of the new
+  package are other classes, and the controls would no longer see the theme
+  and localizations of the apps that have not moved yet. The deprecation
+  notice is silenced until they have.
+
+## 0.4.2
+
+* README: the pictures are linked by their full address, so pub.dev shows
+  them too.
+
 ## 0.4.1
 
 * README: pictures of the player — every part of the controls with the name
