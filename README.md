@@ -439,6 +439,81 @@ names it in `orientationsAfterFullscreen`. The menus and full screen need a
 `showFullscreenButton` and `showPictureInPictureButton` switch each button
 off.
 
+### Only what you need
+
+Every part of the controls can be switched off. Play / pause alone:
+
+```dart
+NativePlayerControls(
+  player: player,
+  showSkipButtons: false,        // previous / next or skip back / forward
+  showTime: false,
+  showChapterTitle: false,
+  showSeekBar: false,
+  showSettingsButton: false,
+  showSubtitleButton: false,
+  showPictureInPictureButton: false,
+  showFullscreenButton: false,
+  doubleTapToSkip: false,
+);
+```
+
+### Contain or cover
+
+`NativePlayerView(fit: …)` decides how the picture fills its box:
+`BoxFit.contain` (the default) shows all of it with black bars,
+`BoxFit.cover` fills the box and crops the edges, `BoxFit.fill` stretches it.
+Change it at any time with `setState`; the video goes on playing.
+
+Full screen opens with `fullscreenFit` (`BoxFit.contain` unless you say
+otherwise). There, spreading two fingers fills the screen and pinching them
+together shows the whole picture again, with a short "Zoomed to fill" /
+"Original" note (`labels.zoomedToFill`, `labels.original`). Turn it off with
+`pinchToZoom: false`.
+
+```dart
+NativePlayerControls(
+  player: player,
+  fullscreenFit: BoxFit.contain, // the default
+  pinchToZoom: true,             // the default
+);
+```
+
+### Reels and shorts
+
+A feed of short videos wants the picture alone. `NativePlayerReelControls`
+does it the way the big apps do:
+
+- a tap pauses and plays, with a play sign in the middle while paused;
+- a finger resting on the picture plays at 2× until it is lifted
+  (`holdSpeed`);
+- a double tap calls `onDoubleTap` (a like) and pops a heart where it was;
+- a thin progress line on the bottom edge that can be dragged;
+- a spinner while it waits, a retry button when it fails.
+
+```dart
+final player = NativePlayer()..setLooping(true);
+
+Stack(
+  fit: StackFit.expand,
+  children: [
+    // Contained by default; `fit: BoxFit.cover` fills the screen
+    // (good for upright videos, crops wide ones).
+    NativePlayerView(player: player),
+    NativePlayerReelControls(
+      player: player,
+      onDoubleTap: (_) => like(video),
+    ),
+    // Your own like / comment / share buttons and caption over it.
+  ],
+);
+```
+
+With `holdSpeed: null`, no `onDoubleTap` and `showProgress: false`, a tap
+that plays and pauses is all there is. In a vertical `PageView` give each
+page a player of its own and play only the one on screen; the example app
+has such a feed.
+
 ### Make every part yours
 
 | Part | How |

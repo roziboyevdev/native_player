@@ -55,6 +55,19 @@ abstract final class NativePlayerChannel {
               ],
       });
 
+  /// Completes once the device itself, not the app's screen, lies on its
+  /// side ([lying]) or stands upright; lying flat counts as both. At once
+  /// where the platform cannot tell.
+  static Future<void> waitDeviceTurn({required bool lying}) async {
+    try {
+      await methods.invokeMethod<bool>('waitDeviceTurn', {'lying': lying});
+    } on MissingPluginException {
+      // No platform to ask (tests, other platforms).
+    } on PlatformException {
+      // Nothing to wait for then.
+    }
+  }
+
   /// Forgets the cached state; for tests that replace the channel handlers.
   static void debugReset() {
     _events = null;

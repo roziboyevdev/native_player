@@ -363,14 +363,31 @@ void main() {
     testWidgets('opens full screen and gives the picture back after it', (
       tester,
     ) async {
-      // An upright phone.
+      // An upright phone, whose screen turns the way the app asks.
       tester.view.physicalSize = const Size(1080, 1920);
       addTearDown(tester.view.resetPhysicalSize);
       final chrome = <MethodCall>[];
+      // Whether full screen was still on the screen when the device was
+      // asked to stand upright again.
+      bool? uprightUnderFullscreen;
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         SystemChannels.platform,
         (call) async {
           chrome.add(call);
+          if (call.method == 'SystemChrome.setPreferredOrientations') {
+            final ways = (call.arguments as List).cast<String>();
+            if (ways.length == 1 && ways.single.contains('portraitUp')) {
+              uprightUnderFullscreen = find
+                  .byIcon(Icons.close_fullscreen)
+                  .evaluate()
+                  .isNotEmpty;
+            }
+            if (ways.every((way) => way.contains('landscape'))) {
+              tester.view.physicalSize = const Size(1920, 1080);
+            } else if (ways.every((way) => way.contains('portrait'))) {
+              tester.view.physicalSize = const Size(1080, 1920);
+            }
+          }
           return null;
         },
       );
@@ -380,6 +397,11 @@ void main() {
           null,
         ),
       );
+      List<List<String>> turns() => [
+        for (final call in chrome)
+          if (call.method == 'SystemChrome.setPreferredOrientations')
+            (call.arguments as List).cast<String>(),
+      ];
 
       final player = await pumpPlayer(tester);
       await state(tester);
@@ -388,8 +410,10 @@ void main() {
       await tester.tap(find.byIcon(Icons.open_in_full));
       await tester.pumpAndSettle();
 
-      // The page covers the screen and shows the same player.
+      // The page covers the screen, turned on its side, and shows the same
+      // player.
       final screen = tester.view.physicalSize;
+      expect(screen, const Size(1920, 1080));
       final full = (platform.argumentsOf('setViewRect')['rect']! as List)
           .cast<int>();
       expect(full[2] - full[0], screen.width);
@@ -397,28 +421,23 @@ void main() {
       expect(find.byIcon(Icons.open_in_full), findsNothing);
 
       await tester.tap(find.byIcon(Icons.close_fullscreen));
-      await tester.pumpAndSettle();
+      await tester.pump();
+      // The device is turned back while full screen is still there, so the
+      // page under it is never drawn on its side.
+      expect(uprightUnderFullscreen, isTrue);
 
+      await tester.pumpAndSettle();
       expect(find.byIcon(Icons.close_fullscreen), findsNothing);
       expect(find.byIcon(Icons.open_in_full), findsOneWidget);
       expect(platform.argumentsOf('setViewRect')['rect'], inline);
 
-      // The device was turned on its side for the video and is turned back.
-      final turns = [
-        for (final call in chrome)
-          if (call.method == 'SystemChrome.setPreferredOrientations')
-            (call.arguments as List).cast<String>(),
-      ];
-      expect(turns, [
+      // Every orientation is let back once the phone is upright too.
+      expect(platform.argumentsOf('waitDeviceTurn')['lying'], false);
+      expect(turns(), [
         ['DeviceOrientation.landscapeLeft', 'DeviceOrientation.landscapeRight'],
         ['DeviceOrientation.portraitUp'],
+        [for (final way in DeviceOrientation.values) '$way'],
       ]);
-      await tester.pump(const Duration(seconds: 1));
-      expect(turns.length, 2);
-      expect(
-        (chrome.last.arguments as List).length,
-        DeviceOrientation.values.length,
-      );
       await player.dispose();
     });
 

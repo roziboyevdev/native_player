@@ -16,6 +16,7 @@ export 'src/native_player.dart';
 export 'src/native_player_controls.dart';
 export 'src/native_player_event.dart';
 export 'src/native_player_menus.dart';
+export 'src/native_player_reel_controls.dart';
 export 'src/native_player_seek_bar.dart';
 export 'src/native_player_subtitles.dart';
 export 'src/native_player_tracks.dart';

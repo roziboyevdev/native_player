@@ -25,6 +25,7 @@ class NativePlayerPlugin :
     Application.ActivityLifecycleCallbacks {
 
     private lateinit var context: Context
+    private var turns: DeviceTurnWatcher? = null
     private var focus: AudioFocus? = null
     private lateinit var textures: TextureRegistry
     private lateinit var assets: FlutterPlugin.FlutterAssets
@@ -72,6 +73,7 @@ class NativePlayerPlugin :
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
+        turns = DeviceTurnWatcher(binding.applicationContext)
         focus = AudioFocus(
             context,
             object : AudioFocus.Listener {
@@ -99,6 +101,8 @@ class NativePlayerPlugin :
         events = null
         sink = null
         disposeAll()
+        turns?.cancel()
+        turns = null
     }
 
     override fun onAttachedToActivity(binding: ActivityPluginBinding) = attach(binding)
@@ -156,7 +160,16 @@ class NativePlayerPlugin :
             when (call.method) {
                 "init" -> {
                     disposeAll()
+                    turns?.cancel()
                     result.success(null)
+                }
+                "waitDeviceTurn" -> {
+                    val watcher = turns
+                    if (watcher == null) {
+                        result.success(true)
+                    } else {
+                        watcher.wait(call.argument<Boolean>("lying") ?: false, result)
+                    }
                 }
                 "isPictureInPictureSupported" -> result.success(pip.supported)
                 "create" -> result.success(create(call))

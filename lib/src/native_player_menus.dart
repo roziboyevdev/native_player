@@ -34,6 +34,8 @@ class NativePlayerLabels {
     this.loop = 'Loop',
     this.chapters = 'Chapters',
     this.live = 'LIVE',
+    this.zoomedToFill = 'Zoomed to fill',
+    this.original = 'Original',
   });
 
   /// The title of the menu of everything.
@@ -68,6 +70,14 @@ class NativePlayerLabels {
 
   /// Marks a live stream.
   final String live;
+
+  /// Said for a moment when a pinch in full screen fills the screen with the
+  /// picture.
+  final String zoomedToFill;
+
+  /// Said for a moment when a pinch in full screen shows the whole picture
+  /// again.
+  final String original;
 
   /// What a speed is called: `Normal`, `1.5×`.
   String speedName(double speed) => speed == 1

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:native_player/native_player.dart';
 
+import 'reels_page.dart';
 import 'youtube_embed.dart';
 
 void main() => runApp(const ExampleApp());
@@ -163,7 +164,22 @@ class _PlayerPageState extends State<PlayerPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('native_player')),
+      appBar: AppBar(
+        title: const Text('native_player'),
+        actions: [
+          TextButton.icon(
+            key: const ValueKey('reels'),
+            icon: const Icon(Icons.video_library_outlined),
+            label: const Text('Reels'),
+            onPressed: () {
+              _player.pause();
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const ReelsPage()),
+              );
+            },
+          ),
+        ],
+      ),
       body: ValueListenableBuilder<NativePlayerValue>(
         valueListenable: _player,
         builder: (context, value, _) => ListView(

@@ -12,6 +12,7 @@ public class NativePlayerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, 
   private var nextId = 1
   private var playOrder = 0
   private let nowPlaying = NowPlayingCenter()
+  private let turns = DeviceTurnWatcher()
   private var observers: [NSObjectProtocol] = []
 
   public static func register(with registrar: FlutterPluginRegistrar) {
@@ -86,7 +87,10 @@ public class NativePlayerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, 
     switch call.method {
     case "init":
       disposeAll()
+      turns.cancel()
       result(nil)
+    case "waitDeviceTurn":
+      turns.wait(lying: args["lying"] as? Bool ?? false, result)
     case "isPictureInPictureSupported":
       result(Self.pictureInPictureSupported)
     case "create":

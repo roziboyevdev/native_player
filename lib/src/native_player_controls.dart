@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'native_player.dart';
+import 'native_player_channel.dart';
 import 'native_player_menus.dart';
 import 'native_player_seek_bar.dart';
 import 'native_player_subtitles.dart';
@@ -68,6 +69,13 @@ class NativePlayerControls extends StatefulWidget {
     @Deprecated('Use showSettingsButton') bool showSpeedButton = true,
     this.showSubtitleButton = true,
     this.showFullscreenButton = true,
+    this.fullscreenFit = BoxFit.contain,
+    this.pinchToZoom = true,
+    this.showSkipButtons = true,
+    this.showTime = true,
+    this.showChapterTitle = true,
+    this.showSeekBar = true,
+    this.doubleTapToSkip = true,
     this.showSubtitles = true,
     this.settings = NativePlayerSetting.values,
     this.speeds = kNativePlayerSpeeds,
@@ -100,6 +108,13 @@ class NativePlayerControls extends StatefulWidget {
       showSettingsButton = from.showSettingsButton,
       showSubtitleButton = from.showSubtitleButton,
       showFullscreenButton = from.showFullscreenButton,
+      fullscreenFit = from.fullscreenFit,
+      pinchToZoom = from.pinchToZoom,
+      showSkipButtons = from.showSkipButtons,
+      showTime = from.showTime,
+      showChapterTitle = from.showChapterTitle,
+      showSeekBar = from.showSeekBar,
+      doubleTapToSkip = from.doubleTapToSkip,
       showSubtitles = from.showSubtitles,
       settings = from.settings,
       speeds = from.speeds,
@@ -178,6 +193,36 @@ class NativePlayerControls extends StatefulWidget {
   /// to the shape of the video and hides the system bars.
   final bool showFullscreenButton;
 
+  /// How the picture fills the screen when full screen opens:
+  /// [BoxFit.contain] (the default) shows all of it with black bars,
+  /// [BoxFit.cover] fills the screen and crops the edges. The picture in
+  /// the page itself is fitted by the `fit` of your [NativePlayerView].
+  final BoxFit fullscreenFit;
+
+  /// Whether pinching in full screen switches between the whole picture
+  /// ([BoxFit.contain]) and a filled screen ([BoxFit.cover]): spread two
+  /// fingers to fill, pinch them together to see all of it again.
+  final bool pinchToZoom;
+
+  /// Whether the buttons on both sides of play / pause are shown: previous
+  /// and next, or skip back and forward. Without them, play / pause stands
+  /// alone in the middle.
+  final bool showSkipButtons;
+
+  /// Whether the time (or "LIVE") is shown at the bottom left.
+  final bool showTime;
+
+  /// Whether the name of the chapter that plays is shown next to the time.
+  final bool showChapterTitle;
+
+  /// Whether the seek bar is shown, and the line it leaves while the rest is
+  /// hidden.
+  final bool showSeekBar;
+
+  /// Whether a double tap on a side of the picture skips back or forward.
+  /// Without it a single tap shows and hides the controls at once.
+  final bool doubleTapToSkip;
+
   /// The playback rates offered by the menu.
   final List<double> speeds;
 
@@ -249,9 +294,6 @@ class NativePlayerControls extends StatefulWidget {
 class _NativePlayerControlsState extends State<NativePlayerControls> {
   static const _doubleTapWindow = Duration(milliseconds: 300);
   static const _skipFeedback = Duration(milliseconds: 700);
-
-  /// How long the device is given to turn back after full screen.
-  static const _turnBack = Duration(milliseconds: 600);
 
   static const _lyingOrientations = [
     DeviceOrientation.landscapeLeft,
@@ -387,6 +429,7 @@ class _NativePlayerControlsState extends State<NativePlayerControls> {
         : x > width * 0.62
         ? 1
         : 0;
+    if (!widget.doubleTapToSkip) return _toggle();
     final again =
         (_tapWindow?.isActive ?? false) &&
         side != 0 &&
@@ -491,7 +534,8 @@ class _NativePlayerControlsState extends State<NativePlayerControls> {
 
   Future<void> _toggleFullscreen() async {
     if (widget._isFullscreen) {
-      Navigator.of(context).pop();
+      // The page turns the device back before it goes: see _FullscreenPage.
+      Navigator.of(context).maybePop();
       return;
     }
     final navigator = Navigator.maybeOf(context, rootNavigator: true);
@@ -501,6 +545,14 @@ class _NativePlayerControlsState extends State<NativePlayerControls> {
     final lying = _player.value.aspectRatio >= 1;
     final wasLying = MediaQuery.orientationOf(context) == Orientation.landscape;
     final turn = ++_turn;
+    // How the app is held when full screen closes: the way it was, as far as
+    // the app allows that.
+    final back = [
+      for (final orientation
+          in wasLying ? _lyingOrientations : _uprightOrientations)
+        if (after.contains(orientation)) orientation,
+    ];
+    final turnsBack = lying != wasLying && back.isNotEmpty;
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky).ignore();
     SystemChrome.setPreferredOrientations(
       lying ? _lyingOrientations : _uprightOrientations,
@@ -509,33 +561,28 @@ class _NativePlayerControlsState extends State<NativePlayerControls> {
     await navigator.push(
       PageRouteBuilder<void>(
         transitionDuration: const Duration(milliseconds: 200),
-        reverseTransitionDuration: const Duration(milliseconds: 200),
-        pageBuilder: (context, _, _) => _FullscreenPage(controls: controls),
+        reverseTransitionDuration: const Duration(milliseconds: 150),
+        pageBuilder: (context, _, _) => _FullscreenPage(
+          controls: controls,
+          back: turnsBack ? back : null,
+          backLying: wasLying,
+        ),
         transitionsBuilder: (context, animation, _, child) =>
             FadeTransition(opacity: animation, child: child),
       ),
     );
     // Also when these controls are gone by now.
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge).ignore();
-    // Allowing every orientation again does not turn the device back, so it
-    // is first held the way it was, as far as the app allows that.
-    final back = [
-      for (final orientation
-          in wasLying ? _lyingOrientations : _uprightOrientations)
-        if (after.contains(orientation)) orientation,
-    ];
-    if (lying == wasLying || back.isEmpty) {
-      SystemChrome.setPreferredOrientations(after).ignore();
-    } else {
-      SystemChrome.setPreferredOrientations(back).ignore();
-      Timer(_turnBack, () {
-        // Unless full screen was opened again meanwhile.
-        if (turn == _turn) {
-          SystemChrome.setPreferredOrientations(after).ignore();
-        }
-      });
+    if (turnsBack) {
+      // The app stays held the way it was turned back until the phone is
+      // held so too: letting every orientation back while the phone still
+      // lies on its side in the hand would turn the app straight back.
+      await NativePlayerChannel.waitDeviceTurn(lying: wasLying);
+      // Unless full screen was opened again meanwhile.
+      if (turn != _turn) return;
     }
-    _show();
+    SystemChrome.setPreferredOrientations(after).ignore();
+    if (mounted) _show();
   }
 
   // ---------------------------------------------------------------------------
@@ -647,7 +694,9 @@ class _NativePlayerControlsState extends State<NativePlayerControls> {
               ),
             // Outside full screen the bar stays, as a line, while the rest
             // is hidden.
-            if (canSeek && (!fullscreen || shown || scrubbing))
+            if (widget.showSeekBar &&
+                canSeek &&
+                (!fullscreen || shown || scrubbing))
               Positioned(
                 key: const ValueKey('seek'),
                 left: left,
@@ -727,10 +776,13 @@ class _NativePlayerControlsState extends State<NativePlayerControls> {
     } else {
       final tracks = widget.onPrevious != null || widget.onNext != null;
       final skip = widget.skipDuration;
+      final sides = widget.showSkipButtons;
       center = Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (tracks)
+          if (!sides)
+            const SizedBox.shrink()
+          else if (tracks)
             _RoundButton(
               icon: Icons.skip_previous,
               color: color,
@@ -746,7 +798,7 @@ class _NativePlayerControlsState extends State<NativePlayerControls> {
             )
           else
             const SizedBox(width: 40),
-          const SizedBox(width: 36),
+          if (sides) const SizedBox(width: 36),
           if (waiting)
             _Plate(size: 56, child: _Spinner(color: color))
           else
@@ -761,8 +813,10 @@ class _NativePlayerControlsState extends State<NativePlayerControls> {
               color: color,
               onPressed: () => _act(_player.playOrPause),
             ),
-          const SizedBox(width: 36),
-          if (tracks)
+          if (sides) const SizedBox(width: 36),
+          if (!sides)
+            const SizedBox.shrink()
+          else if (tracks)
             _RoundButton(
               icon: Icons.skip_next,
               color: color,
@@ -874,28 +928,29 @@ class _NativePlayerControlsState extends State<NativePlayerControls> {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                _Pill(
-                  children: [
-                    if (value.isLive)
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: widget.accentColor,
-                          shape: BoxShape.circle,
+                if (widget.showTime)
+                  _Pill(
+                    children: [
+                      if (value.isLive)
+                        Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: widget.accentColor,
+                            shape: BoxShape.circle,
+                          ),
                         ),
+                      _text(
+                        value.isLive
+                            ? widget.labels.live
+                            : '${nativePlayerClock(position)} / '
+                                  '${nativePlayerClock(value.duration)}',
                       ),
-                    _text(
-                      value.isLive
-                          ? widget.labels.live
-                          : '${nativePlayerClock(position)} / '
-                                '${nativePlayerClock(value.duration)}',
-                    ),
-                  ],
-                ),
-                const SizedBox(width: 8),
+                    ],
+                  ),
+                if (widget.showTime) const SizedBox(width: 8),
                 Expanded(
-                  child: chapter == null
+                  child: chapter == null || !widget.showChapterTitle
                       ? const SizedBox.shrink()
                       : Align(
                           alignment: Alignment.centerLeft,
@@ -979,23 +1034,199 @@ class _NativePlayerControlsState extends State<NativePlayerControls> {
 }
 
 /// The page that full screen is: the picture and the same controls, alone on
-/// the screen.
-class _FullscreenPage extends StatelessWidget {
-  const _FullscreenPage({required this.controls});
+/// the screen. A pinch switches between the whole picture and a filled
+/// screen.
+class _FullscreenPage extends StatefulWidget {
+  const _FullscreenPage({
+    required this.controls,
+    this.back,
+    this.backLying = false,
+  });
 
   final NativePlayerControls controls;
 
+  /// How the device is turned back before the page goes, if it is: the page
+  /// itself turns, so the page under it is never seen the wrong way round.
+  final List<DeviceOrientation>? back;
+
+  /// Whether [back] lies on its side.
+  final bool backLying;
+
   @override
-  Widget build(BuildContext context) => ColoredBox(
-    color: const Color(0xFF000000),
-    child: Stack(
+  State<_FullscreenPage> createState() => _FullscreenPageState();
+}
+
+class _FullscreenPageState extends State<_FullscreenPage> {
+  /// How far apart two fingers must spread, or come together, to switch.
+  static const _spread = 1.15;
+
+  late BoxFit _fit = widget.controls.fullscreenFit;
+
+  /// Where each finger on the screen is. Raw pointers, so a pinch takes
+  /// nothing from the taps and drags of the controls.
+  final Map<int, Offset> _fingers = {};
+  double? _startSpan;
+  double? _span;
+
+  /// What was said about the last switch, for a moment.
+  String? _hint;
+  Timer? _hintTimer;
+
+  bool _leaving = false;
+
+  /// Completed once the page has turned back, before it goes.
+  Completer<void>? _turned;
+
+  @override
+  void dispose() {
+    _hintTimer?.cancel();
+    super.dispose();
+  }
+
+  Orientation get _backOrientation =>
+      widget.backLying ? Orientation.landscape : Orientation.portrait;
+
+  /// Turns the device back, waits until this page has turned with it, and
+  /// only then goes.
+  Future<void> _leave() async {
+    if (_leaving) return;
+    _leaving = true;
+    _hintTimer?.cancel();
+    setState(() => _hint = null);
+    final back = widget.back;
+    if (back != null) {
+      SystemChrome.setPreferredOrientations(back).ignore();
+      if (MediaQuery.orientationOf(context) != _backOrientation) {
+        final turned = _turned = Completer<void>();
+        // Not forever where the screen does not turn (a tablet that keeps
+        // its way, a desktop window).
+        await turned.future.timeout(
+          const Duration(milliseconds: 1500),
+          onTimeout: () {},
+        );
+        _turned = null;
+      }
+    }
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  double _currentSpan() {
+    final points = _fingers.values.toList();
+    return (points[0] - points[1]).distance;
+  }
+
+  void _down(PointerDownEvent event) {
+    _fingers[event.pointer] = event.position;
+    if (_fingers.length == 2) {
+      _startSpan = _span = _currentSpan();
+    } else {
+      // A third finger is not a pinch.
+      _startSpan = null;
+    }
+  }
+
+  void _move(PointerMoveEvent event) {
+    if (!_fingers.containsKey(event.pointer)) return;
+    _fingers[event.pointer] = event.position;
+    if (_startSpan != null && _fingers.length == 2) _span = _currentSpan();
+  }
+
+  void _up(PointerEvent event) {
+    final start = _startSpan;
+    final span = _span;
+    _fingers.remove(event.pointer);
+    _startSpan = null;
+    if (start == null || span == null || start <= 0) return;
+    final ratio = span / start;
+    if (ratio >= _spread) {
+      _show(BoxFit.cover);
+    } else if (ratio <= 1 / _spread) {
+      _show(BoxFit.contain);
+    }
+  }
+
+  void _show(BoxFit fit) {
+    if (fit == _fit) return;
+    final labels = widget.controls.labels;
+    _hintTimer?.cancel();
+    setState(() {
+      _fit = fit;
+      _hint = fit == BoxFit.cover ? labels.zoomedToFill : labels.original;
+    });
+    _hintTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted) setState(() => _hint = null);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final turned = _turned;
+    if (turned != null &&
+        !turned.isCompleted &&
+        MediaQuery.orientationOf(context) == _backOrientation) {
+      turned.complete();
+    }
+    final controls = widget.controls;
+    final page = Stack(
       fit: StackFit.expand,
       children: [
-        NativePlayerView(player: controls.player),
+        NativePlayerView(player: controls.player, fit: _fit),
         NativePlayerControls._fullscreen(controls),
+        IgnorePointer(
+          child: Center(
+            child: AnimatedOpacity(
+              opacity: _hint == null ? 0 : 1,
+              duration: const Duration(milliseconds: 200),
+              child: DecoratedBox(
+                decoration: const BoxDecoration(
+                  color: Color(0x99000000),
+                  borderRadius: BorderRadius.all(Radius.circular(18)),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  // A page of its own, with no Material above it to give
+                  // text its look.
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: Text(
+                      _hint ?? '',
+                      style: TextStyle(
+                        color: controls.color,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ],
-    ),
-  );
+    );
+    return PopScope(
+      // The back button and gesture go the same way as the close button.
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _leave();
+      },
+      child: ColoredBox(
+        color: const Color(0xFF000000),
+        child: controls.pinchToZoom
+            ? Listener(
+                onPointerDown: _down,
+                onPointerMove: _move,
+                onPointerUp: _up,
+                onPointerCancel: _up,
+                child: page,
+              )
+            : page,
+      ),
+    );
+  }
 }
 
 /// A dark disc that a button or the spinner sits on.

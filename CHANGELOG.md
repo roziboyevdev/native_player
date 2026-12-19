@@ -48,6 +48,21 @@ Chapters, quality and subtitles, and a player whose every part can be yours.
   sheet. `onSettings` and `onChapters` on the controls replace the bundled
   sheets with yours.
 * `NativePlayerLabels` translates the words of the controls and the menus.
+* Every part of `NativePlayerControls` can be switched off:
+  `showSkipButtons`, `showTime`, `showChapterTitle`, `showSeekBar`,
+  `doubleTapToSkip` join the `show…Button` switches, so play / pause can
+  stand alone.
+* Leaving full screen turns the full-screen page itself upright before it
+  goes, so the page under it is never seen on its side, and lets every
+  orientation back only once the phone itself is held upright (no more
+  turning straight back to the side while it still lies in the hand). The
+  back button and gesture leave the same way.
+* Full screen opens with `fullscreenFit` (contain by default); a pinch
+  there switches between the whole picture and a filled screen
+  (`pinchToZoom`), with translatable `zoomedToFill` / `original` notes.
+* `NativePlayerReelControls`, for feeds of short videos: a tap pauses, a
+  resting finger plays at 2×, a double tap likes with a heart, a thin
+  progress line on the bottom edge.
 * The chapter named next to the time opens the list of chapters.
 * **Changed:** `NativePlayerControls.chapters` left empty now shows the
   chapters of the media. `showSpeedButton` is deprecated in favor of
