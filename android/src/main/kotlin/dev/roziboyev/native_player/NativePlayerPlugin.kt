@@ -216,6 +216,8 @@ class NativePlayerPlugin :
             "setSpeed" -> player.setSpeed(call.argument<Number>("speed")?.toFloat() ?: 1f)
             "setVolume" -> player.setVolume(call.argument<Number>("volume")?.toFloat() ?: 1f)
             "setLooping" -> player.setLooping(call.argument<Boolean>("looping") == true)
+            "setQuality" -> player.setQuality(call.argument<String>("quality"))
+            "setSubtitle" -> player.setSubtitle(call.argument<String>("subtitle"))
             "setMetadata" -> player.setMetadata(call.argument<Map<*, *>>("metadata"))
             "setSkipControls" -> player.setSkipControls(
                 next = call.argument<Boolean>("next") == true,

@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
+import 'native_player_tracks.dart';
+
 /// Where a `NativePlayer` is in the life of its media.
 enum NativePlayerStatus {
   /// Nothing is open.
@@ -84,6 +86,12 @@ class NativePlayerValue {
     this.autoEnterPictureInPicture = true,
     this.isPictureInPictureAvailable = false,
     this.isInPictureInPicture = false,
+    this.chapters = const [],
+    this.qualities = const [],
+    this.quality,
+    this.subtitleTracks = const [],
+    this.subtitleTrack,
+    this.subtitleText,
   });
 
   /// Where the player is in the life of its media.
@@ -147,6 +155,44 @@ class NativePlayerValue {
   /// Whether the video is in the picture-in-picture window.
   final bool isInPictureInPicture;
 
+  /// The parts of the media, in order: those given with the media, or the
+  /// ones a YouTube video lists in its description. Empty without any.
+  final List<NativePlayerChapter> chapters;
+
+  /// The resolutions the media can be played in, best first. Empty for a
+  /// media that comes in one resolution only, and until the stream has told.
+  final List<NativeVideoQuality> qualities;
+
+  /// The resolution chosen with `NativePlayer.setQuality`, or null while
+  /// the player picks one by the connection. What is on screen right now is
+  /// [size].
+  final NativeVideoQuality? quality;
+
+  /// The subtitles the media can be watched with: tracks of the stream,
+  /// files given with the media and captions of a YouTube video.
+  final List<NativeSubtitleTrack> subtitleTracks;
+
+  /// The subtitles chosen with `NativePlayer.setSubtitleTrack`, or null
+  /// while they are off.
+  final NativeSubtitleTrack? subtitleTrack;
+
+  /// What the chosen subtitles say right now; lines are set apart by `\n`.
+  /// Null while nothing is said. `NativePlayerSubtitles` draws it.
+  final String? subtitleText;
+
+  /// The chapter that is playing, or null without chapters.
+  NativePlayerChapter? get chapter => chapterAt(position);
+
+  /// The chapter that [position] is in, or null without chapters.
+  NativePlayerChapter? chapterAt(Duration position) {
+    NativePlayerChapter? found;
+    for (final chapter in chapters) {
+      if (chapter.start > position) break;
+      found = chapter;
+    }
+    return found;
+  }
+
   /// Whether a media is open, in any state but failed.
   bool get hasMedia =>
       status != NativePlayerStatus.idle && status != NativePlayerStatus.error;
@@ -164,8 +210,8 @@ class NativePlayerValue {
     return size.width / size.height;
   }
 
-  /// A copy of this snapshot with the given fields replaced. [size] and
-  /// [error] take a function, so they can be set to null.
+  /// A copy of this snapshot with the given fields replaced. Fields that
+  /// can be null take a function, so they can be set to null.
   NativePlayerValue copyWith({
     NativePlayerStatus? status,
     bool? isPlaying,
@@ -185,6 +231,12 @@ class NativePlayerValue {
     bool? autoEnterPictureInPicture,
     bool? isPictureInPictureAvailable,
     bool? isInPictureInPicture,
+    List<NativePlayerChapter>? chapters,
+    List<NativeVideoQuality>? qualities,
+    ValueGetter<NativeVideoQuality?>? quality,
+    List<NativeSubtitleTrack>? subtitleTracks,
+    ValueGetter<NativeSubtitleTrack?>? subtitleTrack,
+    ValueGetter<String?>? subtitleText,
   }) => NativePlayerValue(
     status: status ?? this.status,
     isPlaying: isPlaying ?? this.isPlaying,
@@ -206,6 +258,12 @@ class NativePlayerValue {
     isPictureInPictureAvailable:
         isPictureInPictureAvailable ?? this.isPictureInPictureAvailable,
     isInPictureInPicture: isInPictureInPicture ?? this.isInPictureInPicture,
+    chapters: chapters ?? this.chapters,
+    qualities: qualities ?? this.qualities,
+    quality: quality != null ? quality() : this.quality,
+    subtitleTracks: subtitleTracks ?? this.subtitleTracks,
+    subtitleTrack: subtitleTrack != null ? subtitleTrack() : this.subtitleTrack,
+    subtitleText: subtitleText != null ? subtitleText() : this.subtitleText,
   );
 
   @override
@@ -228,7 +286,13 @@ class NativePlayerValue {
       other.pictureInPicture == pictureInPicture &&
       other.autoEnterPictureInPicture == autoEnterPictureInPicture &&
       other.isPictureInPictureAvailable == isPictureInPictureAvailable &&
-      other.isInPictureInPicture == isInPictureInPicture;
+      other.isInPictureInPicture == isInPictureInPicture &&
+      listEquals(other.chapters, chapters) &&
+      listEquals(other.qualities, qualities) &&
+      other.quality == quality &&
+      listEquals(other.subtitleTracks, subtitleTracks) &&
+      other.subtitleTrack == subtitleTrack &&
+      other.subtitleText == subtitleText;
 
   @override
   int get hashCode => Object.hash(
@@ -250,6 +314,14 @@ class NativePlayerValue {
     autoEnterPictureInPicture,
     isPictureInPictureAvailable,
     isInPictureInPicture,
+    Object.hash(
+      Object.hashAll(chapters),
+      Object.hashAll(qualities),
+      quality,
+      Object.hashAll(subtitleTracks),
+      subtitleTrack,
+      subtitleText,
+    ),
   );
 
   @override
@@ -262,5 +334,8 @@ class NativePlayerValue {
       'pictureInPicture: $pictureInPicture, '
       'autoEnterPictureInPicture: $autoEnterPictureInPicture, '
       'isPictureInPictureAvailable: $isPictureInPictureAvailable, '
-      'isInPictureInPicture: $isInPictureInPicture)';
+      'isInPictureInPicture: $isInPictureInPicture, '
+      'chapters: ${chapters.length}, qualities: $qualities, '
+      'quality: $quality, subtitleTracks: $subtitleTracks, '
+      'subtitleTrack: $subtitleTrack, subtitleText: $subtitleText)';
 }

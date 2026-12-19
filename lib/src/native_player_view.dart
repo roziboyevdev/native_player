@@ -25,8 +25,9 @@ import 'native_player_value.dart';
 /// );
 /// ```
 ///
-/// A player is shown by one view at a time. When a second view is built for
-/// the same player on iOS, the picture moves to the newer one.
+/// A player is shown by one view at a time: the one that was built last.
+/// When that view goes (a full-screen page is closed), the picture returns to
+/// the view before it.
 class NativePlayerView extends StatefulWidget {
   /// Creates a view for [player].
   const NativePlayerView({
@@ -49,8 +50,10 @@ class NativePlayerView extends StatefulWidget {
   /// The color around the picture.
   final Color backgroundColor;
 
-  /// Whether [NativePlayerControls] are drawn over the picture. For custom
-  /// controls leave this off and stack your own widgets over the view.
+  /// Whether [NativePlayerControls] are drawn over the picture, as they are
+  /// by default. To set them up (a title, chapters, "next" and "previous",
+  /// colors) or for your own design, leave this off and stack
+  /// [NativePlayerControls] or your own widgets over the view.
   final bool controls;
 
   /// Android shrinks the whole app into the picture-in-picture window. With
@@ -66,6 +69,10 @@ class NativePlayerView extends StatefulWidget {
 
 class _NativePlayerViewState extends State<NativePlayerView> {
   static const _rectDebounce = Duration(milliseconds: 120);
+
+  /// The views that show each player, oldest first. The last one has the
+  /// picture and speaks to the platform for it.
+  static final Expando<List<_NativePlayerViewState>> _views = Expando();
 
   OverlayEntry? _pipEntry;
   Timer? _rectTimer;
@@ -83,6 +90,9 @@ class _NativePlayerViewState extends State<NativePlayerView> {
   bool get _isAndroid =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   bool get _isIos => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
+  /// Whether no newer view shows the same player.
+  bool get _isTop => identical(_views[_player]?.lastOrNull, this);
 
   @override
   void initState() {
@@ -110,6 +120,7 @@ class _NativePlayerViewState extends State<NativePlayerView> {
 
   void _attach() {
     final player = _player;
+    (_views[player] ??= []).add(this);
     _snapshot();
     player.addListener(_onValue);
     if (_inPip) {
@@ -137,6 +148,17 @@ class _NativePlayerViewState extends State<NativePlayerView> {
     _rectTimer?.cancel();
     _rectTimer = null;
     _pendingRect = null;
+    final views = _views[player];
+    final wasTop = identical(views?.lastOrNull, this);
+    views?.remove(this);
+    final below = views?.lastOrNull;
+    if (below != null) {
+      // Another view still shows the player: the one under this one takes
+      // the picture back, a newer one already has it.
+      _sentRect = null;
+      if (wasTop) below._takeOver();
+      return;
+    }
     if (_sentRect != null) {
       _sentRect = null;
       final id = player.playerId;
@@ -144,6 +166,18 @@ class _NativePlayerViewState extends State<NativePlayerView> {
         NativePlayerChannel.setViewRect(id, null).ignore();
       }
     }
+  }
+
+  /// The newer view of the player is gone: tells the platform again how and
+  /// where this one shows the picture.
+  void _takeOver() {
+    if (!mounted) return;
+    _rectTimer?.cancel();
+    _pendingRect = null;
+    _sentRect = null;
+    _sendFit();
+    _syncPipEntry();
+    SchedulerBinding.instance.ensureVisualUpdate();
   }
 
   void _snapshot() {
@@ -192,7 +226,13 @@ class _NativePlayerViewState extends State<NativePlayerView> {
   void _measure() {
     final id = _player.playerId;
     final box = context.findRenderObject();
-    if (id == null || box is! RenderBox || !box.attached || !box.hasSize) {
+    // Under a newer view of the player (a full-screen page), this one keeps
+    // quiet.
+    if (id == null ||
+        !_isTop ||
+        box is! RenderBox ||
+        !box.attached ||
+        !box.hasSize) {
       return;
     }
     final ratio = View.of(context).devicePixelRatio;
@@ -231,7 +271,11 @@ class _NativePlayerViewState extends State<NativePlayerView> {
 
   void _syncPipEntry() {
     final want =
-        _isAndroid && _inPip && widget.fillWindowInPictureInPicture && mounted;
+        _isAndroid &&
+        _inPip &&
+        _isTop &&
+        widget.fillWindowInPictureInPicture &&
+        mounted;
     if (!want) {
       _removePipEntry();
       return;

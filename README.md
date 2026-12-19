@@ -26,7 +26,12 @@ handoff, and no pause, reload or jump at any of those points.
   video.
 - Speed, volume, looping, seeking, buffered range, live streams, rotated
   video.
-- Ready-made controls, or build your own from a single `ValueListenable`.
+- Quality selection for adaptive streams, subtitles (tracks of the stream,
+  YouTube captions, your own WebVTT / SubRip files) and chapters (yours, or
+  the ones of a YouTube video).
+- Ready-made controls whose every part can be restyled or replaced, the
+  parts as widgets of their own (seek bar, settings menu, pickers, chapter
+  list, subtitles), or your own controls from a single `ValueListenable`.
 - Several players at once.
 
 |                         | Android            | iOS    |
@@ -392,23 +397,233 @@ session, create the player with `NativePlayer(systemControls: false)`. On
 Android the plugin then starts no foreground service either, so keeping the
 process alive in the background is up to that package.
 
-## Your own controls
+## Controls
 
-`NativePlayerView(controls: true)` draws the bundled `NativePlayerControls`.
-For your own design leave `controls` off and stack widgets over the view:
+`NativePlayerView(controls: true)` draws the bundled `NativePlayerControls`
+over the picture, laid out the way the big video apps do it:
+
+- play / pause in the middle, between skip back and forward;
+- the time in a pill at the bottom left, full screen at the bottom right;
+- a seek bar along the bottom edge of the picture, split into chapters, that
+  stays as a thin line while the rest is hidden and grows while it is dragged;
+- picture-in-picture, a subtitles button and a menu of quality, speed,
+  subtitles and loop at the top right;
+- the subtitles that are turned on, drawn over the picture;
+- a double tap on the left or right side skips back or forward.
+
+To set them up, leave `controls` off and stack them over the view:
 
 ```dart
 Stack(
+  fit: StackFit.expand,
   children: [
     NativePlayerView(player: player),
+    NativePlayerControls(
+      player: player,
+      title: 'Big Buck Bunny',            // shown in full screen
+      subtitle: 'Blender Foundation',
+      onPrevious: playPrevious,           // "previous" / "next" instead of
+      onNext: playNext,                   // the skip buttons
+      onBack: () => Navigator.pop(context),
+      actions: [IconButton(onPressed: share, icon: const Icon(Icons.share))],
+      accentColor: Colors.red,
+    ),
+  ],
+);
+```
+
+Full screen opens a page of its own, turns the device to the shape of the
+video and hides the system bars. An app that is locked to an orientation
+names it in `orientationsAfterFullscreen`. The menus and full screen need a
+`Navigator` above the controls; `showSettingsButton`, `showSubtitleButton`,
+`showFullscreenButton` and `showPictureInPictureButton` switch each button
+off.
+
+### Make every part yours
+
+| Part | How |
+| --- | --- |
+| Seek bar colors, thickness, thumb, gaps | `seekBarStyle: NativePlayerSeekBarStyle(...)` |
+| A seek bar drawn by you | `seekBarBuilder: (context, bar) => ...` |
+| Where the menu opens (dialog, side panel…) | `onSettings: () => ...` |
+| What the menu lists | `settings: [NativePlayerSetting.quality, ...]`, `speeds: [...]` |
+| Where the list of chapters opens | `onChapters: () => ...` |
+| How subtitles look | `subtitleStyle`, `subtitleBuilder`, or `showSubtitles: false` |
+| The words (translations) | `labels: NativePlayerLabels(quality: 'Sifat', ...)` |
+
+```dart
+NativePlayerControls(
+  player: player,
+  seekBarStyle: const NativePlayerSeekBarStyle(
+    playedColor: Colors.amber,
+    thumbColor: Colors.white,
+    thickness: 4,
+    barRadius: 2,
+    chapterGap: 3,
+  ),
+  subtitleStyle: const TextStyle(color: Colors.yellow),
+  labels: const NativePlayerLabels(quality: 'Sifat', speed: 'Tezlik'),
+  // The menu in a dialog instead of the bundled bottom sheet.
+  onSettings: () => showDialog(
+    context: context,
+    builder: (context) => Dialog(
+      child: NativePlayerSettings(
+        player: player,
+        onDone: () => Navigator.pop(context),
+      ),
+    ),
+  ),
+);
+```
+
+A seek bar of your own gets everything it needs and reports drags back, so
+the rest of the controls (the time under the finger, hiding) keeps working:
+
+```dart
+seekBarBuilder: (context, bar) => Slider(
+  value: bar.progress,
+  onChanged: (part) => bar.scrub(bar.duration * part),
+  onChangeEnd: (_) => bar.scrubEnd(),
+),
+```
+
+## Chapters, quality, subtitles, speed, loop
+
+The player tells what the media offers and takes the choice; where and how
+it is shown is up to you.
+
+| | Read | Choose |
+| --- | --- | --- |
+| Chapters | `value.chapters`, `value.chapter`, `value.chapterAt(position)` | `player.seekToChapter(chapter)` |
+| Quality | `value.qualities` (best first), `value.quality` (null: auto) | `player.setQuality(quality)` / `setQuality(null)` |
+| Subtitles | `value.subtitleTracks`, `value.subtitleTrack`, `value.subtitleText` | `player.setSubtitleTrack(track)` / `setSubtitleTrack(null)` |
+| Speed | `value.speed` | `player.setSpeed(1.5)` |
+| Loop | `value.isLooping` | `player.setLooping(true)` |
+
+**Chapters** come with the media, or from YouTube: the timestamps in the
+description of a video become its chapters by themselves.
+
+```dart
+NativeMedia.network(
+  'https://example.com/movie.m3u8',
+  chapters: const [
+    NativePlayerChapter(start: Duration.zero, title: 'Opening'),
+    NativePlayerChapter(start: Duration(minutes: 4), title: 'The plan'),
+  ],
+);
+```
+
+**Qualities** are the resolutions of an adaptive stream (HLS, DASH on
+Android, YouTube), never above the media's `maxHeight`. A media that comes
+in one resolution has none. On Android the chosen one is played whatever the
+connection; on iOS it is the best one allowed, since AVPlayer still goes
+lower when the connection cannot keep up.
+
+**Subtitles** are the tracks of the stream itself, the captions of a YouTube
+video, and files you give with the media (WebVTT or SubRip):
+
+```dart
+NativeMedia.network(
+  'https://example.com/movie.mp4',
+  subtitles: const [
+    NativeSubtitle('https://example.com/movie.en.vtt', language: 'en'),
+    NativeSubtitle('https://example.com/movie.uz.srt',
+        language: 'uz', label: "O'zbekcha"),
+  ],
+);
+```
+
+The text is drawn by Flutter (`NativePlayerControls` does it, or
+`NativePlayerSubtitles` in your own controls), so it looks the way your app
+wants. The language that was chosen stays on for the next media that has it.
+
+### Ready-made pieces, placed where you want
+
+Every list is a plain widget that listens to the player. Put it in a bottom
+sheet, a dialog, a drawer, next to the picture — or call its `show`, which
+opens it in a bottom sheet that closes with the choice.
+
+| Widget | What it is |
+| --- | --- |
+| `NativePlayerSettings` | Quality, speed, subtitles and loop in one menu |
+| `NativePlayerQualityPicker` | The resolutions and "Auto" |
+| `NativePlayerSpeedPicker` | The playback speeds |
+| `NativePlayerSubtitlePicker` | The subtitle tracks and "Off" |
+| `NativePlayerChapterList` | The chapters with their times; a tap goes there |
+| `NativePlayerSeekBar` | The seek bar, on its own |
+| `NativePlayerSubtitles` | The subtitle text over the picture |
+
+```dart
+// One line: the whole menu in a bottom sheet.
+IconButton(
+  icon: const Icon(Icons.settings),
+  onPressed: () => NativePlayerSettings.show(context, player),
+);
+
+// Or a single list, wherever you like.
+showModalBottomSheet(
+  context: context,
+  builder: (context) => NativePlayerQualityPicker(
+    player: player,
+    onSelected: (_) => Navigator.pop(context),
+  ),
+);
+
+// The chapters as a panel under the picture.
+Expanded(child: NativePlayerChapterList(player: player, shrinkWrap: false));
+```
+
+Or build the list yourself from the value:
+
+```dart
+ValueListenableBuilder(
+  valueListenable: player,
+  builder: (context, value, _) => Wrap(
+    children: [
+      ChoiceChip(
+        label: const Text('Auto'),
+        selected: value.quality == null,
+        onSelected: (_) => player.setQuality(null),
+      ),
+      for (final quality in value.qualities)
+        ChoiceChip(
+          label: Text(quality.label),           // 1080p, 720p60…
+          selected: value.quality == quality,
+          onSelected: (_) => player.setQuality(quality),
+        ),
+    ],
+  ),
+);
+```
+
+## Your own controls
+
+For your own design stack your widgets over the view instead, with as many
+of the ready-made pieces as you want:
+
+```dart
+Stack(
+  fit: StackFit.expand,
+  children: [
+    NativePlayerView(player: player),
+    NativePlayerSubtitles(player: player),
     ValueListenableBuilder(
       valueListenable: player,
       builder: (context, value, _) => value.isInPictureInPicture
           ? const SizedBox.shrink()
-          : IconButton(
-              onPressed: player.playOrPause,
-              icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow),
+          : Center(
+              child: IconButton(
+                onPressed: player.playOrPause,
+                icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow),
+              ),
             ),
+    ),
+    Align(
+      alignment: Alignment.bottomCenter,
+      child: NativePlayerSeekBar(
+        player: player,
+        style: const NativePlayerSeekBarStyle(playedColor: Colors.amber),
+      ),
     ),
   ],
 );
@@ -426,7 +641,8 @@ Stack(
   `NativePlayerView` shows it.
 - On iOS the view is a platform view; `fit` supports `contain`, `cover` and
   `fill`.
-- A player is shown by one `NativePlayerView` at a time.
+- A player is shown by one `NativePlayerView` at a time: the one built last.
+  When it goes, the picture returns to the view before it.
 - YouTube live broadcasts play from their adaptive stream only; videos that
   need a signed-in account (age-restricted, members-only) are reported as
   `youtube_unavailable`.

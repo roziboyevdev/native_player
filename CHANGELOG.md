@@ -1,3 +1,62 @@
+## 0.4.0
+
+New controls, laid out the way the big video apps do it.
+
+* `NativePlayerControls` has a new look: round buttons on dark discs, the
+  time in a pill, and a seek bar along the bottom edge of the picture that
+  stays as a thin line while the rest is hidden and grows while it is
+  dragged, with the time (and the chapter) shown above it.
+* Full screen: a button at the bottom right opens the picture on a page of
+  its own, turned to the shape of the video, with the system bars hidden.
+  `showFullscreenButton`, `orientationsAfterFullscreen`.
+* A double tap on the left or right side skips by `skipDuration`; more taps
+  go on from there.
+* `chapters`: the seek bar is split where they begin and the one that plays
+  is named next to the time.
+* `onPrevious` / `onNext` turn the buttons around play / pause into
+  "previous" and "next"; `onBack` adds an arrow at the top left; `actions`
+  adds your own buttons at the top right; `title` / `subtitle` are shown in
+  full screen.
+* A menu of quality, speed, subtitles and loop behind a button at the top
+  right (`showSettingsButton`, `settings`, `speeds`). The picture-in-picture
+  button moved there too.
+* A tap hides the controls while the video is paused as well.
+
+Chapters, quality and subtitles, and a player whose every part can be yours.
+
+* Chapters: `NativeMedia(chapters: …)`, `value.chapters`, `value.chapter`,
+  `player.seekToChapter`. A YouTube video brings its own, read from the
+  timestamps of its description.
+* Quality: `value.qualities` lists the resolutions of an adaptive stream
+  (HLS, DASH, YouTube), `player.setQuality` plays one of them, or the one
+  that suits the connection again with null. On iOS the chosen resolution is
+  the best one allowed, not a fixed one.
+* Subtitles: `value.subtitleTracks`, `player.setSubtitleTrack`,
+  `value.subtitleText`. They are the tracks of the stream itself, the
+  captions of a YouTube video, and WebVTT / SubRip files given with
+  `NativeMedia(subtitles: [NativeSubtitle(…)])`. The text is drawn by
+  Flutter: by the controls, or by the new `NativePlayerSubtitles`. The
+  chosen language stays on for the next media.
+* The seek bar is a widget of its own, `NativePlayerSeekBar`, with a
+  `NativePlayerSeekBarStyle` (colors, thickness, thumb, gaps, roundness).
+  The controls take `seekBarStyle`, or a `seekBarBuilder` that draws a bar
+  of your own.
+* The menus are widgets too, to put in a bottom sheet, a dialog or anywhere
+  else: `NativePlayerSettings`, `NativePlayerQualityPicker`,
+  `NativePlayerSpeedPicker`, `NativePlayerSubtitlePicker`,
+  `NativePlayerChapterList`. Each has a `show` that opens it in a bottom
+  sheet. `onSettings` and `onChapters` on the controls replace the bundled
+  sheets with yours.
+* `NativePlayerLabels` translates the words of the controls and the menus.
+* The chapter named next to the time opens the list of chapters.
+* **Changed:** `NativePlayerControls.chapters` left empty now shows the
+  chapters of the media. `showSpeedButton` is deprecated in favor of
+  `showSettingsButton`.
+* **Changed:** `accentColor` is red by default (it was white).
+* Several `NativePlayerView`s of one player: the one built last has the
+  picture, and when it goes the picture returns to the view before it. On
+  iOS the first view stayed empty before.
+
 ## 0.3.0
 
 YouTube videos start sooner and play to their end in the native player on

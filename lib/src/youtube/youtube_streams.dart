@@ -1,3 +1,28 @@
+import '../native_player_tracks.dart';
+
+/// One set of captions of a YouTube video.
+class YoutubeCaption {
+  /// Creates a set of captions.
+  const YoutubeCaption({
+    required this.url,
+    required this.language,
+    this.name,
+    this.isAuto = false,
+  });
+
+  /// Where the text is handed out.
+  final String url;
+
+  /// The language, as in `en`.
+  final String language;
+
+  /// What YouTube calls the track: "English", "English (auto-generated)".
+  final String? name;
+
+  /// Whether the text was made by speech recognition.
+  final bool isAuto;
+}
+
 /// Where the parts of a file that is cut into fragments are: its header
 /// in the bytes up to [initEnd], and the list of its fragments in the bytes
 /// from [start] to [end].
@@ -90,6 +115,8 @@ class YoutubeStreams {
     this.duration,
     this.isLive = false,
     this.isLimited = false,
+    this.chapters = const [],
+    this.captions = const [],
   });
 
   /// The id of the video.
@@ -137,6 +164,12 @@ class YoutubeStreams {
   /// video is looked up again.
   final bool isLimited;
 
+  /// The chapters the description of the video lists.
+  final List<NativePlayerChapter> chapters;
+
+  /// The captions of the video, as YouTube lists them.
+  final List<YoutubeCaption> captions;
+
   /// These streams, marked as [isLimited] and kept until [expiresAt].
   YoutubeStreams asLimited({required DateTime expiresAt}) => YoutubeStreams(
     videoId: videoId,
@@ -154,6 +187,8 @@ class YoutubeStreams {
     artworkUrl: artworkUrl,
     isLive: isLive,
     isLimited: true,
+    chapters: chapters,
+    captions: captions,
   );
 
   /// Whether a file can be played.

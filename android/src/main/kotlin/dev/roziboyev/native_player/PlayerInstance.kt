@@ -10,13 +10,17 @@ import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
@@ -28,6 +32,7 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import io.flutter.view.TextureRegistry
 import java.io.File
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -104,6 +109,16 @@ internal class PlayerInstance(
     private var skipPrevious = false
     private var disposed = false
 
+    /** The resolution and the subtitle track chosen by the app; null for none. */
+    private var quality: String? = null
+    private var subtitle: String? = null
+
+    /** What was last told about the tracks, to tell it once. */
+    private var toldTracks: Any? = null
+
+    /** The long side of the largest picture wanted; 0 for any. */
+    private var maxSide = 0
+
     /** What the media session controls; replaced when the skip buttons or metadata change. */
     var sessionPlayer: Player = SessionPlayer()
         private set
@@ -133,9 +148,19 @@ internal class PlayerInstance(
         metadata = metadataOf(media["metadata"] as? Map<*, *>)
         sessionPlayer = SessionPlayer()
 
+        // A new media starts with the player choosing the resolution, and
+        // without subtitles: the app turns them on.
+        quality = null
+        subtitle = null
+        toldTracks = null
+
         // The largest picture wanted, by its long side; adaptive streams only.
         val maxResolution = (media["maxResolution"] as? Number)?.toInt() ?: 0
+        maxSide = maxResolution
         exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             .apply {
                 if (maxResolution > 0) {
                     setMaxVideoSize(maxResolution, maxResolution)
@@ -197,6 +222,58 @@ internal class PlayerInstance(
 
     fun setLooping(looping: Boolean) {
         exo.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+
+    /**
+     * Plays the resolution with [id] (see [emitTracks]) whatever the
+     * connection, or lets the player choose again with null.
+     */
+    fun setQuality(id: String?) {
+        quality = id
+        val parameters = exo.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        val side = id?.toIntOrNull()
+        if (side != null) {
+            var chosen: Pair<Tracks.Group, Int>? = null
+            var chosenBitrate = Int.MIN_VALUE
+            for (group in exo.currentTracks.groups) {
+                if (group.type != C.TRACK_TYPE_VIDEO) continue
+                for (index in 0 until group.length) {
+                    if (!group.isTrackSupported(index)) continue
+                    val format = group.getTrackFormat(index)
+                    if (shortSide(format) != side || format.bitrate <= chosenBitrate) continue
+                    chosen = group to index
+                    chosenBitrate = format.bitrate
+                }
+            }
+            chosen?.let { (group, index) ->
+                parameters.addOverride(TrackSelectionOverride(group.mediaTrackGroup, index))
+            }
+        }
+        exo.trackSelectionParameters = parameters.build()
+        emitTracks()
+    }
+
+    /** Shows the subtitle track with [id] (see [emitTracks]), or none with null. */
+    fun setSubtitle(id: String?) {
+        subtitle = id
+        val parameters = exo.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, id == null)
+        val place = id?.split(":")?.mapNotNull(String::toIntOrNull)
+        if (place != null && place.size == 2) {
+            val group = exo.currentTracks.groups
+                .filter { it.type == C.TRACK_TYPE_TEXT }
+                .getOrNull(place[0])
+            if (group != null && place[1] < group.length) {
+                parameters.addOverride(
+                    TrackSelectionOverride(group.mediaTrackGroup, place[1]),
+                )
+            }
+        }
+        exo.trackSelectionParameters = parameters.build()
+        if (id == null) emitCues("")
+        emitTracks()
     }
 
     fun setMetadata(map: Map<*, *>?) {
@@ -327,6 +404,82 @@ internal class PlayerInstance(
         )
     }
 
+    private fun shortSide(format: Format): Int = min(format.width, format.height)
+
+    /**
+     * Tells Dart what the stream offers: its resolutions, one for every
+     * short side ("720p"), and its subtitle tracks, by group and place.
+     */
+    private fun emitTracks() {
+        if (disposed) return
+        val bySide = sortedMapOf<Int, Format>()
+        val subtitles = mutableListOf<Map<String, Any?>>()
+        var textGroup = 0
+        for (group in exo.currentTracks.groups) {
+            when (group.type) {
+                C.TRACK_TYPE_VIDEO -> for (index in 0 until group.length) {
+                    if (!group.isTrackSupported(index)) continue
+                    val format = group.getTrackFormat(index)
+                    val side = shortSide(format)
+                    if (side <= 0) continue
+                    if (maxSide > 0 && max(format.width, format.height) > maxSide) continue
+                    val known = bySide[side]
+                    if (known == null || format.bitrate > known.bitrate) bySide[side] = format
+                }
+                C.TRACK_TYPE_TEXT -> {
+                    for (index in 0 until group.length) {
+                        if (!group.isTrackSupported(index)) continue
+                        val format = group.getTrackFormat(index)
+                        val language = format.language
+                            ?.takeIf { it != C.LANGUAGE_UNDETERMINED }
+                        // Closed captions carried in the picture are told
+                        // apart from subtitles in the same language.
+                        val captions = format.sampleMimeType == MimeTypes.APPLICATION_CEA608 ||
+                            format.sampleMimeType == MimeTypes.APPLICATION_CEA708
+                        subtitles += mapOf(
+                            "id" to "$textGroup:$index",
+                            "language" to language,
+                            "label" to if (captions) {
+                                "${format.label ?: language ?: ""} CC".trim()
+                            } else {
+                                format.label
+                            },
+                        )
+                    }
+                    textGroup++
+                }
+            }
+        }
+        val qualities = bySide.map { (side, format) ->
+            mapOf(
+                "id" to side.toString(),
+                "height" to side,
+                "width" to max(format.width, format.height),
+                "bitrate" to format.bitrate,
+                "frameRate" to format.frameRate.toDouble(),
+            )
+        }
+        val telling = listOf(qualities, quality, subtitles, subtitle)
+        if (telling == toldTracks) return
+        toldTracks = telling
+        host.emit(
+            mapOf(
+                "event" to "tracks",
+                "id" to id,
+                "token" to token,
+                "qualities" to qualities,
+                "quality" to quality,
+                "subtitles" to subtitles,
+                "subtitle" to subtitle,
+            ),
+        )
+    }
+
+    private fun emitCues(text: String) {
+        if (disposed) return
+        host.emit(mapOf("event" to "cues", "id" to id, "token" to token, "text" to text))
+    }
+
     /** Position updates while the media advances. */
     private fun tick() {
         handler.removeCallbacks(ticker)
@@ -398,6 +551,18 @@ internal class PlayerInstance(
     override fun onTracksChanged(tracks: Tracks) {
         // Audio-only media: no picture, so no picture-in-picture either.
         if (!tracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) setPicture(0, 0, 0) else updatePicture()
+        emitTracks()
+    }
+
+    /** What the chosen subtitle track says now; Dart draws it. */
+    override fun onCues(cueGroup: CueGroup) {
+        if (subtitle == null) return
+        emitCues(
+            cueGroup.cues
+                .mapNotNull { it.text?.toString()?.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString("\n"),
+        )
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {

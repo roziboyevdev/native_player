@@ -232,13 +232,201 @@ void main() {
       await player.dispose();
     });
 
+    testWidgets('skips by a double tap on a side of the picture', (
+      tester,
+    ) async {
+      final player = await pumpPlayer(tester);
+      await state(tester, playing: true, positionMs: 30000);
+      final view = tester.getRect(find.byType(NativePlayerView));
+      final left = view.centerLeft + const Offset(30, -40);
+      final right = view.centerRight + const Offset(-30, -40);
+
+      await tester.tapAt(right);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(platform.methods, isNot(contains('seek')));
+      await tester.tapAt(right);
+      await tester.pump();
+      expect(platform.argumentsOf('seek')['positionMs'], 40000);
+      expect(find.text('+10'), findsOneWidget);
+
+      // A third tap goes on from there.
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tapAt(right);
+      await tester.pump();
+      expect(platform.argumentsOf('seek')['positionMs'], 50000);
+      expect(find.text('+20'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 1));
+      await state(tester, playing: true, positionMs: 50000);
+      await tester.tapAt(left);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tapAt(left);
+      await tester.pump();
+      expect(platform.argumentsOf('seek')['positionMs'], 40000);
+      expect(find.text('−10'), findsOneWidget);
+
+      // The mark fades out once the taps stop.
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('−10'), findsNothing);
+      await player.dispose();
+    });
+
+    testWidgets('offers previous and next when the app has them', (
+      tester,
+    ) async {
+      platform = FakePlatform();
+      addTearDown(platform.dispose);
+      final player = NativePlayer();
+      await player.initialized;
+      await player.open(media);
+      var next = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 320,
+              height: 180,
+              child: NativePlayerControls(player: player, onNext: () => next++),
+            ),
+          ),
+        ),
+      );
+      await state(tester);
+      expect(find.byIcon(Icons.forward_10), findsNothing);
+
+      await tester.tap(find.byIcon(Icons.skip_next));
+      expect(next, 1);
+
+      // Nothing to go back to: dimmed, and a tap does nothing.
+      await tester.tap(find.byIcon(Icons.skip_previous));
+      expect(platform.methods, isNot(contains('seek')));
+      await player.dispose();
+    });
+
+    testWidgets('names the chapter that plays', (tester) async {
+      platform = FakePlatform();
+      addTearDown(platform.dispose);
+      final player = NativePlayer();
+      await player.initialized;
+      await player.open(media);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 320,
+              height: 180,
+              child: NativePlayerControls(
+                player: player,
+                chapters: const [
+                  NativePlayerChapter(start: Duration.zero, title: 'Intro'),
+                  NativePlayerChapter(
+                    start: Duration(seconds: 20),
+                    title: 'Setup',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await state(tester, positionMs: 5000);
+      expect(find.text('Intro'), findsOneWidget);
+
+      await state(tester, positionMs: 20000);
+      expect(find.text('Setup'), findsOneWidget);
+      expect(find.text('Intro'), findsNothing);
+      await player.dispose();
+    });
+
+    testWidgets('sets the speed from its menu', (tester) async {
+      final player = await pumpPlayer(tester);
+      await state(tester);
+
+      await tester.tap(find.byIcon(Icons.settings_outlined));
+      await tester.pumpAndSettle();
+      // One resolution and no subtitles: nothing to choose there.
+      expect(find.text('Quality'), findsNothing);
+      expect(find.text('Subtitles'), findsNothing);
+      expect(find.text('Normal'), findsOneWidget);
+      await tester.tap(find.text('Playback speed'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('1.5×'));
+      await tester.pumpAndSettle();
+
+      expect(platform.argumentsOf('setSpeed')['speed'], 1.5);
+      expect(find.text('1.5×'), findsNothing);
+      await player.dispose();
+    });
+
+    testWidgets('opens full screen and gives the picture back after it', (
+      tester,
+    ) async {
+      // An upright phone.
+      tester.view.physicalSize = const Size(1080, 1920);
+      addTearDown(tester.view.resetPhysicalSize);
+      final chrome = <MethodCall>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          chrome.add(call);
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+
+      final player = await pumpPlayer(tester);
+      await state(tester);
+      final inline = platform.argumentsOf('setViewRect')['rect'];
+
+      await tester.tap(find.byIcon(Icons.open_in_full));
+      await tester.pumpAndSettle();
+
+      // The page covers the screen and shows the same player.
+      final screen = tester.view.physicalSize;
+      final full = (platform.argumentsOf('setViewRect')['rect']! as List)
+          .cast<int>();
+      expect(full[2] - full[0], screen.width);
+      expect(full[3] - full[1], screen.height);
+      expect(find.byIcon(Icons.open_in_full), findsNothing);
+
+      await tester.tap(find.byIcon(Icons.close_fullscreen));
+      await tester.pumpAndSettle();
+
+      expect(find.byIcon(Icons.close_fullscreen), findsNothing);
+      expect(find.byIcon(Icons.open_in_full), findsOneWidget);
+      expect(platform.argumentsOf('setViewRect')['rect'], inline);
+
+      // The device was turned on its side for the video and is turned back.
+      final turns = [
+        for (final call in chrome)
+          if (call.method == 'SystemChrome.setPreferredOrientations')
+            (call.arguments as List).cast<String>(),
+      ];
+      expect(turns, [
+        ['DeviceOrientation.landscapeLeft', 'DeviceOrientation.landscapeRight'],
+        ['DeviceOrientation.portraitUp'],
+      ]);
+      await tester.pump(const Duration(seconds: 1));
+      expect(turns.length, 2);
+      expect(
+        (chrome.last.arguments as List).length,
+        DeviceOrientation.values.length,
+      );
+      await player.dispose();
+    });
+
     testWidgets('seeks to where the bar is touched', (tester) async {
       final player = await pumpPlayer(tester);
       await state(tester);
 
-      final bar = find.byWidgetPredicate(
-        (widget) => widget.runtimeType.toString() == '_SeekBar',
-      );
+      final bar = find.byType(NativePlayerSeekBarTrack);
       await tester.tap(bar);
       await tester.pump();
 

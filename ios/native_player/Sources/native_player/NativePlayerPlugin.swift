@@ -144,6 +144,10 @@ public class NativePlayerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler, 
       player.setVolume((args["volume"] as? NSNumber)?.floatValue ?? 1)
     case "setLooping":
       player.setLooping(args["looping"] as? Bool ?? false)
+    case "setQuality":
+      player.setQuality(args["quality"] as? String)
+    case "setSubtitle":
+      player.setSubtitle(args["subtitle"] as? String)
     case "setMetadata":
       let metadata = args["metadata"] as? [String: Any] ?? [:]
       player.setMetadata(metadata.compactMapValues { $0 is NSNull ? nil : $0 })

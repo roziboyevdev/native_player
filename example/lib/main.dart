@@ -15,6 +15,16 @@ const playlist = [
       title: 'Big Buck Bunny',
       artist: 'Blender Foundation',
     ),
+    // The parts of the video: the seek bar is split where they begin.
+    chapters: bunnyChapters,
+  ),
+  // A stream with several resolutions and subtitles of its own.
+  NativeMedia.network(
+    'https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_ts/master.m3u8',
+    metadata: NativeMediaMetadata(
+      title: 'Bip-Bop (HLS, subtitles)',
+      artist: 'Apple test streams',
+    ),
   ),
   NativeMedia.network(
     'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
@@ -37,6 +47,26 @@ const playlist = [
   ),
   // A short one, with the title and channel YouTube gives it.
   NativeMedia.youtube('https://www.youtube.com/watch?v=jNQXAC9IVRw'),
+  // Chapters from its description, captions in twenty languages, and
+  // resolutions up to the `maxHeight` asked for.
+  NativeMedia.youtube('https://youtu.be/vk3qwOAOuSk'),
+  // A long one: its chapters come from its description, its captions from
+  // YouTube.
+  NativeMedia.youtube('https://youtu.be/rfscVS0vtbw'),
+];
+
+/// The parts of the first video.
+const bunnyChapters = [
+  NativePlayerChapter(start: Duration.zero, title: 'The meadow'),
+  NativePlayerChapter(
+    start: Duration(minutes: 1, seconds: 30),
+    title: 'Trouble',
+  ),
+  NativePlayerChapter(start: Duration(minutes: 4), title: 'The plan'),
+  NativePlayerChapter(
+    start: Duration(minutes: 7, seconds: 30),
+    title: 'Revenge',
+  ),
 ];
 
 class ExampleApp extends StatelessWidget {
@@ -67,6 +97,9 @@ class _PlayerPageState extends State<PlayerPage> {
     backgroundPlayback: true,
   );
   late final StreamSubscription<NativePlayerEvent> _events;
+
+  /// The words of the menus; translate them here.
+  static const labels = NativePlayerLabels();
 
   int _index = 0;
   String _lastEvent = '—';
@@ -139,7 +172,19 @@ class _PlayerPageState extends State<PlayerPage> {
               aspectRatio: value.aspectRatio,
               child:
                   _embed(value) ??
-                  NativePlayerView(player: _player, controls: true),
+                  Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      NativePlayerView(player: _player),
+                      NativePlayerControls(
+                        player: _player,
+                        onPrevious: _index > 0 ? () => _open(_index - 1) : null,
+                        onNext: _index + 1 < playlist.length
+                            ? () => _open(_index + 1)
+                            : null,
+                      ),
+                    ],
+                  ),
             ),
             SwitchListTile(
               key: const ValueKey('background'),
@@ -162,25 +207,81 @@ class _PlayerPageState extends State<PlayerPage> {
                   ? (on) => _player.setPictureInPicture(true, autoEnter: on)
                   : null,
             ),
-            SwitchListTile(
-              title: const Text('Loop'),
-              value: value.isLooping,
-              onChanged: _player.setLooping,
-            ),
-            ListTile(
-              title: const Text('Speed'),
-              trailing: SegmentedButton<double>(
-                showSelectedIcon: false,
-                segments: const [
-                  ButtonSegment(value: 0.5, label: Text('0.5×')),
-                  ButtonSegment(value: 1, label: Text('1×')),
-                  ButtonSegment(value: 1.5, label: Text('1.5×')),
-                  ButtonSegment(value: 2, label: Text('2×')),
+            // The same choices as in the menu of the controls, each put
+            // where this page wants it.
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  ActionChip(
+                    avatar: const Icon(Icons.tune, size: 18),
+                    label: Text(labels.qualityName(value)),
+                    onPressed: value.qualities.isEmpty
+                        ? null
+                        : () => NativePlayerQualityPicker.show(
+                            context,
+                            _player,
+                            labels: labels,
+                          ),
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.slow_motion_video, size: 18),
+                    label: Text(labels.speedName(value.speed)),
+                    onPressed: () => NativePlayerSpeedPicker.show(
+                      context,
+                      _player,
+                      labels: labels,
+                    ),
+                  ),
+                  ActionChip(
+                    avatar: const Icon(Icons.closed_caption_outlined, size: 18),
+                    label: Text(
+                      value.subtitleTrack == null
+                          ? labels.subtitles
+                          : labels.subtitleName(value.subtitleTrack!),
+                    ),
+                    // In a dialog, to show that the lists go anywhere.
+                    onPressed: value.subtitleTracks.isEmpty
+                        ? null
+                        : () => showDialog<void>(
+                            context: context,
+                            builder: (context) => Dialog(
+                              clipBehavior: Clip.antiAlias,
+                              child: NativePlayerSubtitlePicker(
+                                player: _player,
+                                labels: labels,
+                                onSelected: (_) => Navigator.pop(context),
+                              ),
+                            ),
+                          ),
+                  ),
+                  FilterChip(
+                    avatar: const Icon(Icons.repeat, size: 18),
+                    showCheckmark: false,
+                    label: Text(labels.loop),
+                    selected: value.isLooping,
+                    onSelected: _player.setLooping,
+                  ),
                 ],
-                selected: {value.speed},
-                onSelectionChanged: (s) => _player.setSpeed(s.first),
               ),
             ),
+            if (value.chapters.isNotEmpty)
+              ExpansionTile(
+                leading: const Icon(Icons.list),
+                title: Text(labels.chapters),
+                subtitle: Text(value.chapter?.title ?? ''),
+                children: [
+                  SizedBox(
+                    height: 220,
+                    child: NativePlayerChapterList(
+                      player: _player,
+                      shrinkWrap: false,
+                    ),
+                  ),
+                ],
+              ),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: FilledButton.tonalIcon(
@@ -215,6 +316,11 @@ class _PlayerPageState extends State<PlayerPage> {
                 '${value.duration.inSeconds}s  '
                 '(loaded ${value.buffered.inSeconds}s)\n'
                 'size: ${value.size}\n'
+                'qualities: ${value.qualities.map((q) => q.label).join(' ')}  '
+                '(chosen: ${value.quality?.label ?? 'auto'})\n'
+                'subtitles: ${value.subtitleTracks.length} tracks  '
+                '(on: ${value.subtitleTrack?.name ?? 'off'})\n'
+                'chapters: ${value.chapters.length}\n'
                 'in picture-in-picture: ${value.isInPictureInPicture}  '
                 '(available: ${value.isPictureInPictureAvailable})\n'
                 'error: ${value.error}\n'

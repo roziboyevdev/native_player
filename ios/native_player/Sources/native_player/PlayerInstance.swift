@@ -13,6 +13,10 @@ protocol PlayerHost: AnyObject {
   func assetURL(name: String, package: String?) -> URL?
 }
 
+private struct WeakView {
+  weak var view: UIView?
+}
+
 /// The view whose layer is the `AVPlayerLayer`. It belongs to the player, not
 /// to a Flutter view, so it outlives the widgets that show it.
 final class PlayerLayerView: UIView {
@@ -25,7 +29,9 @@ final class PlayerLayerView: UIView {
 /// Picture-in-picture lifts this very layer, and background playback keeps
 /// this very player running, so entering and leaving either one never
 /// reloads, pauses or jumps.
-final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
+final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate,
+  AVPlayerItemLegibleOutputPushDelegate
+{
   let id: Int
   let systemControls: Bool
   let player = AVPlayer()
@@ -53,6 +59,18 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
   private var everReady = false
   private var completed = false
   private var failure: (code: String, message: String)?
+  // Tracks.
+  /// The resolutions of the stream, by the short side of the picture.
+  private var variants: [Int: (size: CGSize, bitrate: Double, frameRate: Double)] = [:]
+  /// The subtitle tracks of the stream.
+  private var legibleGroup: AVMediaSelectionGroup?
+  private var legibleOptions: [AVMediaSelectionOption] = []
+  /// Hands the text of the chosen subtitles to Dart, which draws it.
+  private var legibleOutput: AVPlayerItemLegibleOutput?
+  /// The resolution and the subtitle track chosen by the app; nil for none.
+  private var quality: String?
+  private var subtitle: String?
+
   /// Whether playback is wanted, until an item exists that can tell.
   private var playRequested = false
   private var pendingSeek: CMTime?
@@ -71,6 +89,9 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
   /// Paused through `pause()`, as opposed to by the system.
   private var pausedByUser = false
   private weak var container: UIView?
+  /// The views that show this player, oldest first. The last one has the
+  /// picture.
+  private var containers: [WeakView] = []
 
   /// Bumped every time this player starts playing; the highest one owns the
   /// system's media controls.
@@ -168,6 +189,7 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
     loadGeneration += 1
     let generation = loadGeneration
     clearItemObservers()
+    forgetTracks()
 
     guard let url = url(of: media) else {
       fail(code: "invalid_source", message: "The media could not be found: \(media["uri"] ?? "")")
@@ -218,9 +240,27 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
     playRequested = false
     pendingSeek = nil
     clearItemObservers()
+    forgetTracks()
     player.pause()
     player.replaceCurrentItem(with: nil)
     changed()
+  }
+
+  /// Plays the resolution with `id` (see `emitTracks`) at best, or whatever
+  /// suits the connection with nil. AVPlayer has no way to hold a stream at
+  /// one resolution: it is the best one allowed.
+  func setQuality(_ id: String?) {
+    quality = id
+    applyQuality()
+    emitTracks()
+  }
+
+  /// Shows the subtitle track with `id` (see `emitTracks`), or none with nil.
+  func setSubtitle(_ id: String?) {
+    subtitle = id
+    applySubtitle()
+    if id == nil { emitCues("") }
+    emitTracks()
   }
 
   func play() {
@@ -396,6 +436,15 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
     if let side = (media?["maxResolution"] as? NSNumber)?.doubleValue, side > 0 {
       item.preferredMaximumResolution = CGSize(width: side, height: side)
     }
+    // Subtitles are drawn by Flutter, so they can look as the app wants;
+    // the picture-in-picture window, where Flutter does not draw, shows
+    // them itself.
+    let output = AVPlayerItemLegibleOutput()
+    output.suppressesPlayerRendering = !pipActive
+    output.setDelegate(self, queue: .main)
+    item.add(output)
+    legibleOutput = output
+    if let asset = item.asset as? AVURLAsset { inspect(asset, of: item) }
     itemObservations = [
       item.observe(\.status) { [weak self] item, _ in
         self?.onMain { $0.itemStatusChanged(item) }
@@ -435,6 +484,136 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
     itemObservations.removeAll()
     itemObservers.forEach(NotificationCenter.default.removeObserver)
     itemObservers.removeAll()
+    if let output = legibleOutput {
+      output.setDelegate(nil, queue: nil)
+      if let item = player.currentItem, item.outputs.contains(output) { item.remove(output) }
+    }
+    legibleOutput = nil
+  }
+
+  // MARK: - Resolutions and subtitles
+
+  private func forgetTracks() {
+    variants = [:]
+    legibleGroup = nil
+    legibleOptions = []
+    quality = nil
+    subtitle = nil
+  }
+
+  /// Finds out what the stream of `item` offers, and tells Dart.
+  private func inspect(_ asset: AVURLAsset, of item: AVPlayerItem) {
+    let generation = loadGeneration
+    let variantsKey = "variants"
+    let selectionKey = "availableMediaCharacteristicsWithMediaSelectionOptions"
+    asset.loadValuesAsynchronously(forKeys: [variantsKey, selectionKey]) { [weak self] in
+      DispatchQueue.main.async {
+        guard let self, !self.disposed, generation == self.loadGeneration,
+          item === self.player.currentItem
+        else { return }
+        let largest = (self.media?["maxResolution"] as? NSNumber)?.doubleValue ?? 0
+        var found: [Int: (size: CGSize, bitrate: Double, frameRate: Double)] = [:]
+        if asset.statusOfValue(forKey: variantsKey, error: nil) == .loaded {
+          for variant in asset.variants {
+            guard let video = variant.videoAttributes else { continue }
+            let size = video.presentationSize
+            let side = Int(min(size.width, size.height).rounded())
+            if side <= 0 { continue }
+            if largest > 0, max(size.width, size.height) > largest { continue }
+            let bitrate = variant.peakBitRate ?? 0
+            if let known = found[side], known.bitrate >= bitrate { continue }
+            found[side] = (size, bitrate, video.nominalFrameRate ?? 0)
+          }
+        }
+        self.variants = found
+        if asset.statusOfValue(forKey: selectionKey, error: nil) == .loaded,
+          let group = asset.mediaSelectionGroup(forMediaCharacteristic: .legible)
+        {
+          self.legibleGroup = group
+          self.legibleOptions = AVMediaSelectionGroup.playableMediaSelectionOptions(
+            from: group.options
+          ).filter { !$0.hasMediaCharacteristic(.containsOnlyForcedSubtitles) }
+        }
+        // The app turns subtitles on, not the settings of the device.
+        self.applySubtitle()
+        self.applyQuality()
+        self.emitTracks()
+      }
+    }
+  }
+
+  private func applyQuality() {
+    guard let item = player.currentItem else { return }
+    if let id = quality, let side = Int(id), let variant = variants[side] {
+      item.preferredMaximumResolution = variant.size
+    } else if let side = (media?["maxResolution"] as? NSNumber)?.doubleValue, side > 0 {
+      item.preferredMaximumResolution = CGSize(width: side, height: side)
+    } else {
+      item.preferredMaximumResolution = .zero
+    }
+  }
+
+  private func applySubtitle() {
+    guard let item = player.currentItem, let group = legibleGroup else { return }
+    var option: AVMediaSelectionOption?
+    if let id = subtitle, let index = Int(id), legibleOptions.indices.contains(index) {
+      option = legibleOptions[index]
+    }
+    if option == nil, !group.allowsEmptySelection { return }
+    item.select(option, in: group)
+  }
+
+  /// Tells Dart what the stream offers: its resolutions, one for every short
+  /// side ("720p"), and its subtitle tracks, by their place.
+  private func emitTracks() {
+    guard !disposed else { return }
+    let qualities: [[String: Any]] = variants.keys.sorted().map { side in
+      let variant = variants[side]!
+      return [
+        "id": String(side),
+        "height": side,
+        "width": Int(max(variant.size.width, variant.size.height).rounded()),
+        "bitrate": Int(variant.bitrate),
+        "frameRate": variant.frameRate,
+      ]
+    }
+    let subtitles: [[String: Any]] = legibleOptions.enumerated().map { index, option in
+      var track: [String: Any] = ["id": String(index), "label": option.displayName]
+      if let language = option.extendedLanguageTag ?? option.locale?.identifier {
+        track["language"] = language
+      }
+      return track
+    }
+    host?.emit([
+      "event": "tracks", "id": id, "token": token,
+      "qualities": qualities, "quality": quality,
+      "subtitles": subtitles, "subtitle": subtitle,
+    ])
+  }
+
+  private func emitCues(_ text: String) {
+    guard !disposed else { return }
+    host?.emit(["event": "cues", "id": id, "token": token, "text": text])
+  }
+
+  /// What the chosen subtitle track says now.
+  func legibleOutput(
+    _ output: AVPlayerItemLegibleOutput,
+    didOutputAttributedStrings strings: [NSAttributedString],
+    nativeSampleBuffers: [Any],
+    forItemTime itemTime: CMTime
+  ) {
+    guard output === legibleOutput, subtitle != nil else { return }
+    emitCues(
+      strings
+        .map { $0.string.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+        .joined(separator: "\n"))
+  }
+
+  func outputSequenceWasFlushed(_ output: AVPlayerItemOutput) {
+    guard output === legibleOutput, subtitle != nil else { return }
+    emitCues("")
   }
 
   private func startPlaying() {
@@ -597,7 +776,14 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
   // MARK: - Flutter view
 
   /// Shows the picture in [view], the native side of a `NativePlayerView`.
+  /// The view that had it until now gets it back when [view] goes.
   func attach(to view: UIView) {
+    containers.removeAll { $0.view == nil || $0.view === view }
+    containers.append(WeakView(view: view))
+    show(in: view)
+  }
+
+  private func show(in view: UIView) {
     container = view
     layerView.removeFromSuperview()
     layerView.isHidden = false
@@ -607,10 +793,17 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
     emitState()
   }
 
-  /// [view] is gone. The layer waits for the next view; while the video is in
-  /// picture-in-picture it stays in the window, which the system requires.
+  /// [view] is gone. The picture returns to the view that had it before (a
+  /// full-screen page was closed); without one the layer waits for the next
+  /// view, and while the video is in picture-in-picture it stays in the
+  /// window, which the system requires.
   func detach(from view: UIView) {
+    containers.removeAll { $0.view == nil || $0.view === view }
     guard container === view || layerView.superview === view else { return }
+    if let below = containers.last?.view {
+      show(in: below)
+      return
+    }
     container = nil
     layerView.removeFromSuperview()
     if pipActive { park() }
@@ -761,6 +954,7 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
     _ controller: AVPictureInPictureController
   ) {
     pipActive = true
+    legibleOutput?.suppressesPlayerRendering = false
     restoring = false
     attachLayer()
     host?.emit(["event": "pictureInPicture", "id": id, "change": "entered"])
@@ -796,6 +990,7 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate {
   private func pictureInPictureEnded(restored: Bool, returningToApp: Bool) {
     guard pipActive else { return }
     pipActive = false
+    legibleOutput?.suppressesPlayerRendering = true
     restoring = false
     if !restored {
       // Closed with ✕: the user is done watching.

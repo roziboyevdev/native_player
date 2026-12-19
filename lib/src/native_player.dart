@@ -8,8 +8,10 @@ import 'chunk_proxy.dart';
 import 'native_media.dart';
 import 'native_player_channel.dart';
 import 'native_player_event.dart';
+import 'native_player_tracks.dart';
 import 'native_player_value.dart';
 import 'native_youtube.dart';
+import 'subtitles.dart';
 import 'youtube/youtube_dash.dart';
 import 'youtube/youtube_resolver.dart';
 import 'youtube/youtube_streams.dart';
@@ -99,6 +101,30 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
   /// platform reports a player with nothing open.
   NativePlayerError? _localError;
 
+  /// The subtitles that are read here rather than by the platform (files
+  /// given with the media, captions of a YouTube video), by track id.
+  Map<String, NativeSubtitle> _subtitleFiles = const {};
+
+  /// The subtitle tracks of the stream itself, as the platform lists them.
+  List<NativeSubtitleTrack> _streamSubtitles = const [];
+
+  /// The track of the stream that the platform was told to show.
+  String? _streamSubtitle;
+
+  /// The cues of the chosen subtitle file, and what looks up the one to
+  /// show.
+  List<SubtitleCue>? _cues;
+  Timer? _cueTimer;
+  int _subtitleLoad = 0;
+
+  /// The language last chosen, offered again by the next media; and whether
+  /// the open media has had its subtitles chosen, by the user or from that.
+  String? _subtitleLanguage;
+  bool _subtitlesChosen = false;
+
+  /// Runs since [value] last told the position, to tell it in between.
+  final Stopwatch _sincePosition = Stopwatch();
+
   /// Whether the device and the app can show picture-in-picture at all.
   ///
   /// False on Android before 8.0, on devices without the feature, and on iOS
@@ -177,7 +203,13 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
   }
 
   void _update(NativePlayerValue next) {
-    if (!_disposed) _value.value = next;
+    if (_disposed) return;
+    if (next.position != value.position) {
+      _sincePosition
+        ..reset()
+        ..start();
+    }
+    _value.value = next;
   }
 
   // ---------------------------------------------------------------------------
@@ -199,6 +231,8 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
     _playIntent = autoPlay;
     _localError = null;
     _dropYoutube();
+    _dropSubtitles();
+    _subtitleFiles = _filesOf(media);
     _update(
       value.copyWith(
         status: NativePlayerStatus.loading,
@@ -209,8 +243,15 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
         buffered: Duration.zero,
         isLive: false,
         error: () => null,
+        chapters: media.chapters,
+        qualities: const [],
+        quality: () => null,
+        subtitleTracks: _subtitleTracks(),
+        subtitleTrack: () => null,
+        subtitleText: () => null,
       ),
     );
+    _offerSubtitles();
     if (media.isYoutube) {
       await _openYoutube(media, token);
       return;
@@ -322,6 +363,7 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
           ..streams = streams
           ..failed.clear();
       }
+      _describeYoutube(media, streams);
       final route = _youtubeRoutes(
         media,
         streams,
@@ -351,6 +393,33 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
     } on Object catch (error) {
       await _failYoutube(token, NativePlayerError.youtubeBlocked, '$error');
     }
+  }
+
+  /// What YouTube tells about the video besides its streams: its chapters,
+  /// unless the media came with its own, and its captions.
+  void _describeYoutube(NativeMedia media, YoutubeStreams streams) {
+    final files = {
+      ..._filesOf(media),
+      for (final caption in streams.captions)
+        'youtube:${caption.language}${caption.isAuto ? ':auto' : ''}':
+            NativeSubtitle(
+              caption.url,
+              language: caption.language,
+              label: caption.name,
+            ),
+    };
+    final chapters = media.chapters.isNotEmpty
+        ? media.chapters
+        : streams.chapters;
+    if (mapEquals(files, _subtitleFiles) &&
+        listEquals(chapters, value.chapters)) {
+      return;
+    }
+    _subtitleFiles = files;
+    _update(
+      value.copyWith(chapters: chapters, subtitleTracks: _subtitleTracks()),
+    );
+    _offerSubtitles();
   }
 
   /// While the beginning of a video plays, which is all that YouTube has
@@ -660,6 +729,7 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
     _playIntent = false;
     _localError = null;
     _dropYoutube();
+    _dropSubtitles();
     _update(
       value.copyWith(
         status: NativePlayerStatus.idle,
@@ -671,6 +741,12 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
         isLive: false,
         size: () => null,
         error: () => null,
+        chapters: const [],
+        qualities: const [],
+        quality: () => null,
+        subtitleTracks: const [],
+        subtitleTrack: () => null,
+        subtitleText: () => null,
       ),
     );
     await _invoke<void>('stop', {'token': token});
@@ -783,6 +859,222 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
       _invoke<void>('setSkipControls', {'next': next, 'previous': previous});
 
   // ---------------------------------------------------------------------------
+  // Chapters, quality and subtitles
+  // ---------------------------------------------------------------------------
+
+  /// Moves to where [chapter] begins.
+  Future<void> seekToChapter(NativePlayerChapter chapter) =>
+      seek(chapter.start);
+
+  /// Plays the media in [quality], one of `value.qualities`, whatever the
+  /// connection; with null, the player picks one by the connection again.
+  ///
+  /// iOS takes it as the best one allowed: AVPlayer still goes below it
+  /// when the connection cannot keep up.
+  Future<void> setQuality(NativeVideoQuality? quality) {
+    _update(value.copyWith(quality: () => quality));
+    return _invoke<void>('setQuality', {'quality': quality?.id});
+  }
+
+  /// Shows the subtitles of [track], one of `value.subtitleTracks`, or none
+  /// with null. What they say is `value.subtitleText`; draw it yourself or
+  /// with `NativePlayerSubtitles`.
+  ///
+  /// The language is remembered: the next media that has subtitles in it
+  /// starts with them on.
+  Future<void> setSubtitleTrack(NativeSubtitleTrack? track) {
+    _subtitleLanguage = track?.language;
+    _subtitlesChosen = true;
+    return _showSubtitles(track);
+  }
+
+  /// How a subtitle file is fetched: answers its text. Replaced in tests.
+  @visibleForTesting
+  static Future<String> Function(Uri url, Map<String, String> headers)
+  subtitleFetch = _fetchSubtitles;
+
+  static Future<String> _fetchSubtitles(
+    Uri url,
+    Map<String, String> headers,
+  ) async {
+    final response = await YoutubeResolver.send('GET', url, headers: headers);
+    if (response.status != 200) {
+      throw StateError('HTTP ${response.status} for $url');
+    }
+    return response.body;
+  }
+
+  /// The subtitle files that come with [media], by track id.
+  static Map<String, NativeSubtitle> _filesOf(NativeMedia media) => {
+    for (final (index, file) in media.subtitles.indexed) 'file:$index': file,
+  };
+
+  /// Every set of subtitles there is: the files first, then the stream's.
+  List<NativeSubtitleTrack> _subtitleTracks() => [
+    for (final MapEntry(key: id, value: file) in _subtitleFiles.entries)
+      NativeSubtitleTrack(
+        id: id,
+        language: file.language,
+        label: file.label,
+        isAutoGenerated: id.endsWith(':auto'),
+      ),
+    ..._streamSubtitles,
+  ];
+
+  /// Turns the subtitles on in the language that was chosen for the media
+  /// before this one, once, when the open media has them.
+  void _offerSubtitles() {
+    final language = _subtitleLanguage;
+    if (_subtitlesChosen || language == null) return;
+    final tracks = value.subtitleTracks.where((t) => t.language == language);
+    // Written by people rather than recognized from the sound, if any.
+    final track =
+        tracks.where((t) => !t.isAutoGenerated).firstOrNull ??
+        tracks.firstOrNull;
+    if (track == null) return;
+    _subtitlesChosen = true;
+    unawaited(_showSubtitles(track));
+  }
+
+  Future<void> _showSubtitles(NativeSubtitleTrack? track) async {
+    final load = ++_subtitleLoad;
+    _cueTimer?.cancel();
+    _cueTimer = null;
+    _cues = null;
+    _update(
+      value.copyWith(subtitleTrack: () => track, subtitleText: () => null),
+    );
+    final file = track == null ? null : _subtitleFiles[track.id];
+    // The platform shows a track of the stream only while it is the chosen
+    // one.
+    final ofStream = track != null && file == null
+        ? track.id.substring(_streamPrefix.length)
+        : null;
+    if (ofStream != _streamSubtitle) {
+      _streamSubtitle = ofStream;
+      unawaited(_invoke<void>('setSubtitle', {'subtitle': ofStream}));
+    }
+    if (file == null) return;
+    try {
+      final body = await subtitleFetch(Uri.parse(file.url), file.headers);
+      if (_disposed || load != _subtitleLoad) return;
+      _cues = parseSubtitles(body);
+      _cueTimer = Timer.periodic(_cueStep, (_) => _showCue());
+      _showCue();
+    } on Object {
+      // The file could not be had: the track says nothing.
+    }
+  }
+
+  static const _streamPrefix = 'stream:';
+  static const _cueStep = Duration(milliseconds: 100);
+
+  /// Shows what the chosen subtitle file says where the media is now.
+  void _showCue() {
+    final cues = _cues;
+    if (_disposed || cues == null) return;
+    var position = value.position;
+    // The platform tells the position a few times a second; in between it
+    // is worked out.
+    if (value.isPlaying &&
+        !value.isBuffering &&
+        value.status == NativePlayerStatus.ready) {
+      position += _sincePosition.elapsed * value.speed;
+    }
+    final text = subtitleTextAt(cues, position);
+    if (text != value.subtitleText) {
+      _update(value.copyWith(subtitleText: () => text));
+    }
+  }
+
+  /// Forgets the subtitles of the media that was open.
+  void _dropSubtitles() {
+    _subtitleLoad++;
+    _cueTimer?.cancel();
+    _cueTimer = null;
+    _cues = null;
+    _subtitleFiles = const {};
+    _streamSubtitles = const [];
+    _streamSubtitle = null;
+    _subtitlesChosen = false;
+  }
+
+  /// The platform found out what the stream offers: its resolutions and its
+  /// own subtitle tracks.
+  void _onTracks(Map<Object?, Object?> event) {
+    final qualities = <NativeVideoQuality>[];
+    for (final item in event['qualities'] as List? ?? const []) {
+      if (item is! Map) continue;
+      final height = (item['height'] as num?)?.toInt();
+      final id = item['id'];
+      if (id is! String || height == null || height <= 0) continue;
+      final bitrate = (item['bitrate'] as num?)?.toInt();
+      final frameRate = (item['frameRate'] as num?)?.toDouble();
+      qualities.add(
+        NativeVideoQuality(
+          id: id,
+          height: height,
+          width: (item['width'] as num?)?.toInt(),
+          bitrate: bitrate != null && bitrate > 0 ? bitrate : null,
+          frameRate: frameRate != null && frameRate > 0 ? frameRate : null,
+        ),
+      );
+    }
+    qualities.sort((a, b) {
+      final byHeight = b.height.compareTo(a.height);
+      return byHeight != 0
+          ? byHeight
+          : (b.frameRate ?? 0).compareTo(a.frameRate ?? 0);
+    });
+    _streamSubtitles = [
+      for (final item in event['subtitles'] as List? ?? const [])
+        if (item is Map && item['id'] is String)
+          NativeSubtitleTrack(
+            id: '$_streamPrefix${item['id']}',
+            language: item['language'] as String?,
+            label: item['label'] as String?,
+          ),
+    ];
+    final tracks = _subtitleTracks();
+    final track = value.subtitleTrack;
+    final trackGone = track != null && !tracks.contains(track);
+    if (trackGone) _streamSubtitle = null;
+
+    // A stream that was opened again (a YouTube video that had to be)
+    // starts as any other: what was chosen for it is chosen again.
+    var chosen = qualities
+        .where((quality) => quality.id == event['quality'])
+        .firstOrNull;
+    final wanted = value.quality;
+    if (chosen == null && wanted != null) {
+      chosen = qualities
+          .where((quality) => quality.height == wanted.height)
+          .firstOrNull;
+      if (chosen != null) {
+        unawaited(_invoke<void>('setQuality', {'quality': chosen.id}));
+      }
+    }
+    final shown = _streamSubtitle;
+    if (shown != null && event['subtitle'] != shown) {
+      unawaited(_invoke<void>('setSubtitle', {'subtitle': shown}));
+    }
+
+    final picked = chosen;
+    _update(
+      value.copyWith(
+        // One resolution is no choice.
+        qualities: qualities.length > 1 ? qualities : const [],
+        quality: () => picked,
+        subtitleTracks: tracks,
+        // A track of the stream can go with a change of the stream.
+        subtitleTrack: trackGone ? () => null : null,
+        subtitleText: trackGone ? () => null : null,
+      ),
+    );
+    _offerSubtitles();
+  }
+
+  // ---------------------------------------------------------------------------
   // Platform events
   // ---------------------------------------------------------------------------
 
@@ -809,6 +1101,21 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
         }
         _update(next);
         _watchRefusal();
+      case 'tracks':
+        final token = event['token'];
+        if (token is int && token != _token) return;
+        _onTracks(event);
+      case 'cues':
+        final token = event['token'];
+        if (token is int && token != _token) return;
+        // Only the chosen track of the stream speaks through the platform.
+        if (_streamSubtitle == null) return;
+        final text = event['text'];
+        _update(
+          value.copyWith(
+            subtitleText: () => text is String && text.isNotEmpty ? text : null,
+          ),
+        );
       case 'completed':
         _events.add(const NativePlayerCompletedEvent());
       case 'error':
@@ -888,6 +1195,7 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
     unawaited(_subscription?.cancel());
     unawaited(_refusals?.cancel());
     _dropYoutube();
+    _dropSubtitles();
     final id = _id;
     _value.dispose();
     unawaited(_events.close());

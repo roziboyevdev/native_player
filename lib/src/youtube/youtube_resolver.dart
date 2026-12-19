@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'youtube_chapters.dart';
 import 'youtube_streams.dart';
 
 /// Sends one HTTP request and answers its status and body. Replaced in tests.
@@ -584,12 +585,18 @@ class YoutubeResolver {
     final length = details is Map
         ? int.tryParse('${details['lengthSeconds'] ?? ''}')
         : null;
+    final duration = length == null || length <= 0
+        ? null
+        : Duration(seconds: length);
+    final description = details is Map ? details['shortDescription'] : null;
     return YoutubeStreams(
       videoId: id,
       client: client.name,
-      duration: length == null || length <= 0
-          ? null
-          : Duration(seconds: length),
+      duration: duration,
+      chapters: description is String && !isLive
+          ? youtubeChapters(description, duration: duration)
+          : const [],
+      captions: _captionsOf(json['captions']),
       expiresAt: _now().add(life),
       hlsUrl: hlsUrl,
       qualities: qualities,
@@ -602,6 +609,43 @@ class YoutubeResolver {
       artworkUrl: artwork,
       isLive: isLive,
     );
+  }
+
+  /// The captions YouTube lists for the video.
+  static List<YoutubeCaption> _captionsOf(Object? captions) {
+    final renderer = captions is Map
+        ? captions['playerCaptionsTracklistRenderer']
+        : null;
+    final tracks = renderer is Map ? renderer['captionTracks'] : null;
+    if (tracks is! List) return const [];
+    final found = <YoutubeCaption>[];
+    for (final track in tracks) {
+      if (track is! Map) continue;
+      final url = track['baseUrl'];
+      final language = track['languageCode'];
+      if (url is! String || url.isEmpty || language is! String) continue;
+      final name = track['name'];
+      String? said;
+      if (name is Map) {
+        final runs = name['runs'];
+        said = name['simpleText'] as String?;
+        if (said == null && runs is List) {
+          said = [
+            for (final run in runs)
+              if (run is Map) '${run['text'] ?? ''}',
+          ].join();
+        }
+      }
+      found.add(
+        YoutubeCaption(
+          url: url,
+          language: language,
+          name: said == null || said.isEmpty ? null : said,
+          isAuto: track['kind'] == 'asr',
+        ),
+      );
+    }
+    return found;
   }
 
   /// The formats that can be opened as they are: with a URL (not a ciphered

@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import 'native_player_tracks.dart';
+
 /// What a [NativeMedia] is shown as in the system's media controls: the lock
 /// screen, Control Center, the Android media notification and Bluetooth
 /// displays.
@@ -74,28 +76,39 @@ class NativeMedia {
     this.audioUrl,
     this.headers = const {},
     this.metadata,
+    this.chapters = const [],
+    this.subtitles = const [],
   }) : uri = url,
        _kind = _Kind.network,
        package = null,
        maxHeight = null;
 
   /// A media stored on the device at the absolute [path].
-  const NativeMedia.file(String path, {this.metadata})
-    : uri = path,
-      _kind = _Kind.file,
-      audioUrl = null,
-      headers = const {},
-      package = null,
-      maxHeight = null;
+  const NativeMedia.file(
+    String path, {
+    this.metadata,
+    this.chapters = const [],
+    this.subtitles = const [],
+  }) : uri = path,
+       _kind = _Kind.file,
+       audioUrl = null,
+       headers = const {},
+       package = null,
+       maxHeight = null;
 
   /// A media bundled with the app as a Flutter asset. [package] is the
   /// package that declares the asset, when it is not the app itself.
-  const NativeMedia.asset(String name, {this.package, this.metadata})
-    : uri = name,
-      _kind = _Kind.asset,
-      audioUrl = null,
-      headers = const {},
-      maxHeight = null;
+  const NativeMedia.asset(
+    String name, {
+    this.package,
+    this.metadata,
+    this.chapters = const [],
+    this.subtitles = const [],
+  }) : uri = name,
+       _kind = _Kind.asset,
+       audioUrl = null,
+       headers = const {},
+       maxHeight = null;
 
   /// A YouTube video, played by the platform's own player: there is no web
   /// view, so picture-in-picture, background playback, your own controls and
@@ -116,6 +129,8 @@ class NativeMedia {
     String video, {
     int this.maxHeight = 1080,
     this.metadata,
+    this.chapters = const [],
+    this.subtitles = const [],
   }) : assert(maxHeight > 0, 'maxHeight must be positive'),
        uri = video,
        _kind = _Kind.youtube,
@@ -146,6 +161,15 @@ class NativeMedia {
   /// How the media is described in the system's media controls.
   final NativeMediaMetadata? metadata;
 
+  /// The parts of the media, in order, for the seek bar and a list of
+  /// chapters. A YouTube video without them brings its own: the timestamps
+  /// of its description.
+  final List<NativePlayerChapter> chapters;
+
+  /// Subtitle files that come with the media. They are offered next to the
+  /// subtitles of the stream itself and the captions of a YouTube video.
+  final List<NativeSubtitle> subtitles;
+
   /// The channel representation of this media.
   Map<String, Object?> toMap() => {
     'kind': _kind.name,
@@ -165,6 +189,8 @@ class NativeMedia {
       other.package == package &&
       other.maxHeight == maxHeight &&
       other.metadata == metadata &&
+      listEquals(other.chapters, chapters) &&
+      listEquals(other.subtitles, subtitles) &&
       mapEquals(other.headers, headers);
 
   @override
