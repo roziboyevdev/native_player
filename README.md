@@ -10,7 +10,7 @@ background and when it comes back, so there is no second "shadow" player, no
 handoff, and no pause, reload or jump at any of those points.
 
 <p align="center">
-  <img src="doc/screenshots/hero.png" width="100%"
+  <img src="https://raw.githubusercontent.com/roziboyevdev/native_player/main/doc/screenshots/hero.png" width="100%"
        alt="The player in full screen, in a page with its controls, its list of chapters, and a feed of short videos">
 </p>
 
@@ -419,7 +419,7 @@ over the picture, laid out the way the big video apps do it:
 Each part, and the setting that changes it or switches it off:
 
 <p align="center">
-  <img src="doc/screenshots/controls_map.png" width="100%"
+  <img src="https://raw.githubusercontent.com/roziboyevdev/native_player/main/doc/screenshots/controls_map.png" width="100%"
        alt="The parts of NativePlayerControls with the names of their settings">
 </p>
 
@@ -454,11 +454,11 @@ off.
 <table>
   <tr>
     <td align="center" valign="top" width="50%">
-      <img src="doc/screenshots/fullscreen.png" width="400" alt="The controls in full screen">
+      <img src="https://raw.githubusercontent.com/roziboyevdev/native_player/main/doc/screenshots/fullscreen.png" width="400" alt="The controls in full screen">
       <br><sub>Full screen: the title on top, the chapter under the time</sub>
     </td>
     <td align="center" valign="top" width="50%">
-      <img src="doc/screenshots/fullscreen_settings.png" width="400" alt="The settings menu in full screen">
+      <img src="https://raw.githubusercontent.com/roziboyevdev/native_player/main/doc/screenshots/fullscreen_settings.png" width="400" alt="The settings menu in full screen">
       <br><sub>The menu lists only what the video has; <code>onSettings</code> opens your own</sub>
     </td>
   </tr>
@@ -499,11 +499,11 @@ together shows the whole picture again, with a short "Zoomed to fill" /
 <table>
   <tr>
     <td align="center" valign="top" width="50%">
-      <img src="doc/screenshots/fullscreen_contain.png" width="400" alt="The whole picture, with black bars">
+      <img src="https://raw.githubusercontent.com/roziboyevdev/native_player/main/doc/screenshots/fullscreen_contain.png" width="400" alt="The whole picture, with black bars">
       <br><sub><code>BoxFit.contain</code>, the default: the whole picture</sub>
     </td>
     <td align="center" valign="top" width="50%">
-      <img src="doc/screenshots/fullscreen_zoom.png" width="400" alt="The picture filling the screen after spreading two fingers">
+      <img src="https://raw.githubusercontent.com/roziboyevdev/native_player/main/doc/screenshots/fullscreen_zoom.png" width="400" alt="The picture filling the screen after spreading two fingers">
       <br><sub>Two fingers spread apart: the screen is filled</sub>
     </td>
   </tr>
@@ -532,11 +532,11 @@ does it the way the big apps do:
 <table>
   <tr>
     <td align="center" valign="top" width="50%">
-      <img src="doc/screenshots/reels.png" width="240" alt="A heart after a double tap on a short video">
+      <img src="https://raw.githubusercontent.com/roziboyevdev/native_player/main/doc/screenshots/reels.png" width="240" alt="A heart after a double tap on a short video">
       <br><sub>A double tap: <code>onDoubleTap</code> and a heart</sub>
     </td>
     <td align="center" valign="top" width="50%">
-      <img src="doc/screenshots/reels_speed.png" width="240" alt="The 2× badge while a finger rests on the video">
+      <img src="https://raw.githubusercontent.com/roziboyevdev/native_player/main/doc/screenshots/reels_speed.png" width="240" alt="The 2× badge while a finger rests on the video">
       <br><sub>A finger resting on it: 2× (<code>holdSpeed</code>)</sub>
     </td>
   </tr>
@@ -629,15 +629,15 @@ it is shown is up to you.
 <table>
   <tr>
     <td align="center" valign="top" width="33%">
-      <img src="doc/screenshots/chapters.png" width="240" alt="The list of chapters in a bottom sheet">
+      <img src="https://raw.githubusercontent.com/roziboyevdev/native_player/main/doc/screenshots/chapters.png" width="240" alt="The list of chapters in a bottom sheet">
       <br><sub><code>NativePlayerChapterList</code>, opened by a tap on the chapter's name</sub>
     </td>
     <td align="center" valign="top" width="33%">
-      <img src="doc/screenshots/quality.png" width="240" alt="The resolutions of an HLS stream">
+      <img src="https://raw.githubusercontent.com/roziboyevdev/native_player/main/doc/screenshots/quality.png" width="240" alt="The resolutions of an HLS stream">
       <br><sub><code>NativePlayerQualityPicker</code>, from a button of the page</sub>
     </td>
     <td align="center" valign="top" width="33%">
-      <img src="doc/screenshots/subtitles.png" width="240" alt="A subtitle drawn over the picture">
+      <img src="https://raw.githubusercontent.com/roziboyevdev/native_player/main/doc/screenshots/subtitles.png" width="240" alt="A subtitle drawn over the picture">
       <br><sub>Subtitles of the stream, drawn by Flutter</sub>
     </td>
   </tr>
