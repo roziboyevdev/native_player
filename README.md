@@ -9,6 +9,11 @@ video moves into the picture-in-picture window, when the app goes to the
 background and when it comes back, so there is no second "shadow" player, no
 handoff, and no pause, reload or jump at any of those points.
 
+<p align="center">
+  <img src="doc/screenshots/hero.png" width="100%"
+       alt="The player in full screen, in a page with its controls, its list of chapters, and a feed of short videos">
+</p>
+
 ## Features
 
 - Picture-in-picture on iOS and Android, entered automatically when the user
@@ -411,6 +416,13 @@ over the picture, laid out the way the big video apps do it:
 - the subtitles that are turned on, drawn over the picture;
 - a double tap on the left or right side skips back or forward.
 
+Each part, and the setting that changes it or switches it off:
+
+<p align="center">
+  <img src="doc/screenshots/controls_map.png" width="100%"
+       alt="The parts of NativePlayerControls with the names of their settings">
+</p>
+
 To set them up, leave `controls` off and stack them over the view:
 
 ```dart
@@ -438,6 +450,19 @@ names it in `orientationsAfterFullscreen`. The menus and full screen need a
 `Navigator` above the controls; `showSettingsButton`, `showSubtitleButton`,
 `showFullscreenButton` and `showPictureInPictureButton` switch each button
 off.
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <img src="doc/screenshots/fullscreen.png" width="400" alt="The controls in full screen">
+      <br><sub>Full screen: the title on top, the chapter under the time</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <img src="doc/screenshots/fullscreen_settings.png" width="400" alt="The settings menu in full screen">
+      <br><sub>The menu lists only what the video has; <code>onSettings</code> opens your own</sub>
+    </td>
+  </tr>
+</table>
 
 ### Only what you need
 
@@ -471,6 +496,19 @@ together shows the whole picture again, with a short "Zoomed to fill" /
 "Original" note (`labels.zoomedToFill`, `labels.original`). Turn it off with
 `pinchToZoom: false`.
 
+<table>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <img src="doc/screenshots/fullscreen_contain.png" width="400" alt="The whole picture, with black bars">
+      <br><sub><code>BoxFit.contain</code>, the default: the whole picture</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <img src="doc/screenshots/fullscreen_zoom.png" width="400" alt="The picture filling the screen after spreading two fingers">
+      <br><sub>Two fingers spread apart: the screen is filled</sub>
+    </td>
+  </tr>
+</table>
+
 ```dart
 NativePlayerControls(
   player: player,
@@ -490,6 +528,19 @@ does it the way the big apps do:
 - a double tap calls `onDoubleTap` (a like) and pops a heart where it was;
 - a thin progress line on the bottom edge that can be dragged;
 - a spinner while it waits, a retry button when it fails.
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <img src="doc/screenshots/reels.png" width="240" alt="A heart after a double tap on a short video">
+      <br><sub>A double tap: <code>onDoubleTap</code> and a heart</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <img src="doc/screenshots/reels_speed.png" width="240" alt="The 2× badge while a finger rests on the video">
+      <br><sub>A finger resting on it: 2× (<code>holdSpeed</code>)</sub>
+    </td>
+  </tr>
+</table>
 
 ```dart
 final player = NativePlayer()..setLooping(true);
@@ -574,6 +625,23 @@ it is shown is up to you.
 | Subtitles | `value.subtitleTracks`, `value.subtitleTrack`, `value.subtitleText` | `player.setSubtitleTrack(track)` / `setSubtitleTrack(null)` |
 | Speed | `value.speed` | `player.setSpeed(1.5)` |
 | Loop | `value.isLooping` | `player.setLooping(true)` |
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="33%">
+      <img src="doc/screenshots/chapters.png" width="240" alt="The list of chapters in a bottom sheet">
+      <br><sub><code>NativePlayerChapterList</code>, opened by a tap on the chapter's name</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <img src="doc/screenshots/quality.png" width="240" alt="The resolutions of an HLS stream">
+      <br><sub><code>NativePlayerQualityPicker</code>, from a button of the page</sub>
+    </td>
+    <td align="center" valign="top" width="33%">
+      <img src="doc/screenshots/subtitles.png" width="240" alt="A subtitle drawn over the picture">
+      <br><sub>Subtitles of the stream, drawn by Flutter</sub>
+    </td>
+  </tr>
+</table>
 
 **Chapters** come with the media, or from YouTube: the timestamps in the
 description of a video become its chapters by themselves.
@@ -721,13 +789,16 @@ Stack(
 - YouTube live broadcasts play from their adaptive stream only; videos that
   need a signed-in account (age-restricted, members-only) are reported as
   `youtube_unavailable`.
-- Not included yet: subtitles, audio / quality track selection, DRM, and
-  playback caching.
+- Not included yet: audio track selection, DRM, and playback caching.
 
 ## Example
 
-The [example](example) app has a playlist (two YouTube videos among it), the
-bundled controls, switches for every mode and the embedded-player fallback.
+The [example](example) app has a playlist (YouTube videos among it), the
+bundled controls, the quality, speed and subtitle pickers and the chapter
+list on buttons of its own, switches for every mode, the embedded-player
+fallback and a feed of short videos ("Reels" at the top). Every picture in
+this README is taken from it.
+
 Its `integration_test` folder runs the player on a device or simulator;
 `youtube_test.dart` plays a real YouTube video in each of the ways above:
 
@@ -735,3 +806,8 @@ Its `integration_test` folder runs the player on a device or simulator;
 cd example
 flutter test integration_test
 ```
+
+<sub>The videos in the pictures: *Big Buck Bunny* © Blender Foundation,
+[peach.blender.org](https://peach.blender.org), CC BY 3.0; Apple's "Bip-Bop"
+HLS test stream; the butterfly from Flutter's
+[sample videos](https://github.com/flutter/assets-for-api-docs).</sub>

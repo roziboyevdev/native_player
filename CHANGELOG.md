@@ -1,3 +1,11 @@
+## 0.4.1
+
+* README: pictures of the player — every part of the controls with the name
+  of its setting, full screen, contain and cover, the reels controls, the
+  chapters, quality and subtitles — and the same pictures on pub.dev.
+* Full screen: the "Zoomed to fill" / "Original" note shows at the top, clear
+  of the play button.
+
 ## 0.4.0
 
 New controls, laid out the way the big video apps do it.

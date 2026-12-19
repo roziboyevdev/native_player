@@ -2,7 +2,7 @@ name: native_player
 description: >-
   A video player on AVPlayer (iOS) and Media3 ExoPlayer (Android) with seamless
   picture-in-picture and background playback that you can switch on and off.
-version: 0.4.0
+version: 0.4.1
 repository: https://github.com/roziboyevdev/native_player
 issue_tracker: https://github.com/roziboyevdev/native_player/issues
 
@@ -12,6 +12,20 @@ topics:
   - picture-in-picture
   - background-audio
   - media
+
+screenshots:
+  - description: The player in full screen, in a page, its chapter list and a feed of short videos.
+    path: doc/screenshots/hero.png
+  - description: Every part of the bundled controls with the setting that changes it.
+    path: doc/screenshots/controls_map.png
+  - description: Full screen with the title, chapters and the seek bar.
+    path: doc/screenshots/fullscreen.png
+  - description: The chapters of a video, ready to jump to.
+    path: doc/screenshots/chapters.png
+  - description: The resolutions of an adaptive stream.
+    path: doc/screenshots/quality.png
+  - description: Reels controls - a double tap pops a heart.
+    path: doc/screenshots/reels.png
 
 environment:
   sdk: ^3.13.0

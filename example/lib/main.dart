@@ -76,6 +76,7 @@ class ExampleApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'native_player',
+    debugShowCheckedModeBanner: false,
     theme: ThemeData(colorSchemeSeed: Colors.teal),
     darkTheme: ThemeData(
       colorSchemeSeed: Colors.teal,

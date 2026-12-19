@@ -1172,31 +1172,38 @@ class _FullscreenPageState extends State<_FullscreenPage> {
       children: [
         NativePlayerView(player: controls.player, fit: _fit),
         NativePlayerControls._fullscreen(controls),
-        IgnorePointer(
-          child: Center(
-            child: AnimatedOpacity(
-              opacity: _hint == null ? 0 : 1,
-              duration: const Duration(milliseconds: 200),
-              child: DecoratedBox(
-                decoration: const BoxDecoration(
-                  color: Color(0x99000000),
-                  borderRadius: BorderRadius.all(Radius.circular(18)),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 8,
+        // At the top, between the title and the buttons: the middle is the
+        // play button's.
+        Positioned(
+          left: 0,
+          right: 0,
+          top: MediaQuery.paddingOf(context).top + 20,
+          child: IgnorePointer(
+            child: Center(
+              child: AnimatedOpacity(
+                opacity: _hint == null ? 0 : 1,
+                duration: const Duration(milliseconds: 200),
+                child: DecoratedBox(
+                  decoration: const BoxDecoration(
+                    color: Color(0x99000000),
+                    borderRadius: BorderRadius.all(Radius.circular(18)),
                   ),
-                  // A page of its own, with no Material above it to give
-                  // text its look.
-                  child: Material(
-                    type: MaterialType.transparency,
-                    child: Text(
-                      _hint ?? '',
-                      style: TextStyle(
-                        color: controls.color,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    // A page of its own, with no Material above it to give
+                    // text its look.
+                    child: Material(
+                      type: MaterialType.transparency,
+                      child: Text(
+                        _hint ?? '',
+                        style: TextStyle(
+                          color: controls.color,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
                     ),
                   ),
