@@ -1,3 +1,4 @@
+import '../chunk_proxy.dart';
 import '../native_player_tracks.dart';
 
 /// One set of captions of a YouTube video.
@@ -211,6 +212,45 @@ class YoutubeStreams {
       if (quality.height <= maxHeight) return quality;
     }
     return qualities.last;
+  }
+
+  /// The files that the iOS proxy plays as one HLS stream, for a picture
+  /// not above [maxHeight]: the videos, a light one first, so the first
+  /// picture comes quickly, and the sound. Null when the files are not cut
+  /// into fragments, or the best of them has sound of its own.
+  ({List<ChunkedTrack> videos, ChunkedTrack audio})? hlsTracks(int maxHeight) {
+    final best = pick(maxHeight);
+    if (best == null || best.hasAudio) return null;
+    final adaptive = this.adaptive(maxHeight);
+    if (adaptive.isEmpty) return null;
+    final first = adaptive.firstWhere(
+      (q) => q.height <= 480,
+      orElse: () => adaptive.last,
+    );
+    return (
+      videos: [
+        for (final q in [first, ...adaptive.where((q) => q != first)])
+          ChunkedTrack(
+            url: q.url,
+            initEnd: q.index!.initEnd,
+            indexStart: q.index!.start,
+            indexEnd: q.index!.end,
+            bitrate: q.bitrate,
+            codecs: q.codecs,
+            width: q.width,
+            height: q.frameHeight,
+            frameRate: q.frameRate,
+          ),
+      ],
+      audio: ChunkedTrack(
+        url: audioUrl!,
+        initEnd: audioIndex!.initEnd,
+        indexStart: audioIndex!.start,
+        indexEnd: audioIndex!.end,
+        bitrate: audioBitrate,
+        codecs: audioCodecs,
+      ),
+    );
   }
 
   /// The files that can be played as one adaptive stream, switching between

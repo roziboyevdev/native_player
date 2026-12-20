@@ -403,20 +403,152 @@ void main() {
       expect(refused, contains((video.url, HttpStatus.forbidden)));
     });
 
-    test('the lists of the sound and of the first video are read ahead of '
-        'the player', () async {
+    test('the headers, the lists and the first seconds of the sound and of '
+        'the first video are read ahead of the player', () async {
       await files.close(force: true);
       final asked = <String>[];
       files = await _upstream(file, limit: 1 << 20, asked: asked);
-      await proxy.playlist(
+      final master = await proxy.playlist(
         videos: [track('small', height: 360), track('large', height: 720)],
         audio: track('sound', mime: 'audio%2Fmp4'),
       );
       await Future<void>.delayed(const Duration(milliseconds: 100));
 
-      // Not that of the second video: it may never be played.
-      expect(asked, List.filled(2, 'bytes=100-${100 + index.length - 1}'));
+      // The header and the list in one request; then the fragments of the
+      // first ten seconds. Nothing of the second video: it may never be
+      // played.
+      final first = 100 + index.length;
+      final ahead = [
+        'bytes=0-${first - 1}',
+        'bytes=$first-${first + 999}',
+        'bytes=${first + 1000}-${first + 2999}',
+      ];
+      expect(asked..sort(), [...ahead, ...ahead]..sort());
+
+      // The player's requests for them are answered without asking again.
+      asked.clear();
+      final (_, body) = await _get(master);
+      final media = Uri.parse(master)
+          .resolve(String.fromCharCodes(body).trim().split('\n')[5]);
+      final (_, mediaBody) = await _get('$media');
+      final name = String.fromCharCodes(mediaBody)
+          .split('\n')
+          .firstWhere((line) => line.endsWith('.mp4'));
+      final video = '${media.resolve(name)}';
+      final (header, headerBytes) = await _get(video, range: 'bytes=0-99');
+      expect(header.statusCode, HttpStatus.partialContent);
+      expect(headerBytes, file.sublist(0, 100));
+      final (_, fragments) = await _get(
+        video,
+        range: 'bytes=$first-${first + 2999}',
+      );
+      expect(fragments, file.sublist(first, first + 3000));
+      expect(asked, isEmpty);
+
+      // What reaches past them is read upstream, from where they end.
+      final (_, rest) = await _get(
+        video,
+        range: 'bytes=${first + 500}-${file.length - 1}',
+      );
+      expect(rest, file.sublist(first + 500));
+      expect(asked, ['bytes=${first + 3000}-${file.length - 1}']);
     });
+
+    test('the beginnings read by prepare are not read again', () async {
+      await files.close(force: true);
+      final asked = <String>[];
+      files = await _upstream(file, limit: 1 << 20, asked: asked);
+      final video = track('small', height: 360);
+      final sound = track('sound', mime: 'audio%2Fmp4');
+      await proxy.prepare([video, sound]);
+      final first = 100 + index.length;
+      expect(asked, List.filled(2, 'bytes=0-${first - 1}'));
+
+      asked.clear();
+      final master = await proxy.playlist(videos: [video], audio: sound);
+      final (_, body) = await _get(master);
+      final media = Uri.parse(master)
+          .resolve(String.fromCharCodes(body).trim().split('\n').last);
+      final (response, _) = await _get('$media');
+      expect(response.statusCode, HttpStatus.ok);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      // Only the fragments.
+      expect(asked, isNot(contains('bytes=0-${first - 1}')));
+      expect(asked, contains('bytes=$first-${first + 999}'));
+    });
+
+    test('the seconds read ahead start where the video does', () async {
+      await files.close(force: true);
+      final asked = <String>[];
+      files = await _upstream(file, limit: 1 << 20, asked: asked);
+      await proxy.playlist(
+        videos: [track('small', height: 360)],
+        audio: track('sound', mime: 'audio%2Fmp4'),
+        start: const Duration(seconds: 6),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      // The second fragment plays from 5.005 s on, the third after it.
+      final first = 100 + index.length;
+      final ahead = [
+        'bytes=0-${first - 1}',
+        'bytes=${first + 1000}-${first + 2999}',
+        'bytes=${first + 3000}-${first + 4499}',
+      ];
+      expect(asked..sort(), [...ahead, ...ahead]..sort());
+    });
+
+    test(
+      'what could not be read ahead is read when the player asks for it',
+      () async {
+        await files.close(force: true);
+        final first = 100 + index.length;
+        final asked = <String>[];
+        var refuse = true;
+        final flaky = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        files = flaky;
+        flaky.listen((request) async {
+          final range = request.headers.value(HttpHeaders.rangeHeader) ?? '';
+          asked.add(range);
+          final match = RegExp(r'bytes=(\d+)-(\d+)').firstMatch(range)!;
+          final start = int.parse(match.group(1)!);
+          final end = int.parse(match.group(2)!);
+          final response = request.response;
+          if (refuse && start == first) {
+            // The first fragment fails while it is read ahead.
+            response.statusCode = HttpStatus.serviceUnavailable;
+          } else {
+            response
+              ..statusCode = HttpStatus.partialContent
+              ..headers.set(
+                HttpHeaders.contentRangeHeader,
+                'bytes $start-$end/${file.length}',
+              )
+              ..add(Uint8List.sublistView(file, start, end + 1));
+          }
+          await response.close();
+        });
+        final master = await proxy.playlist(
+          videos: [track('small', height: 360)],
+          audio: track('sound', mime: 'audio%2Fmp4'),
+        );
+        final (_, body) = await _get(master);
+        final media = Uri.parse(master)
+            .resolve(String.fromCharCodes(body).trim().split('\n').last);
+        final (_, mediaBody) = await _get('$media');
+        final name = String.fromCharCodes(mediaBody)
+            .split('\n')
+            .firstWhere((line) => line.endsWith('.mp4'));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        refuse = false;
+        final (response, bytes) = await _get(
+          '${media.resolve(name)}',
+          range: 'bytes=$first-${first + 999}',
+        );
+        expect(response.statusCode, HttpStatus.partialContent);
+        expect(bytes, file.sublist(first, first + 1000));
+      },
+    );
 
     test('a refused fragment tells where the playable part ends, and the '
         'player is kept waiting', () async {

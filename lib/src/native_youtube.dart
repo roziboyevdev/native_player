@@ -45,12 +45,27 @@ abstract final class NativeYoutube {
   /// Looks the streams of [video] up ahead of time, so that opening it later
   /// starts without that wait: for the next video of a feed, for example.
   /// Answers whether the video can be played.
-  static Future<bool> prefetch(String video) async {
+  ///
+  /// On iOS the first few kilobytes of the files that will be played (their
+  /// headers and lists of fragments) are read too, which also connects to
+  /// the server that has them. Give the [maxHeight] the video will be
+  /// opened with, when it is below 480.
+  static Future<bool> prefetch(String video, {int maxHeight = 1080}) async {
     final id = videoId(video);
     if (id == null) return false;
     _startProxy();
     final lookup = await YoutubeResolver.instance.lookup(id);
-    return lookup.streams != null;
+    final streams = lookup.streams;
+    if (streams == null) return false;
+    if (_usesProxy) {
+      final tracks = streams.hlsTracks(maxHeight);
+      if (tracks != null) {
+        unawaited(
+          ChunkProxyHost.instance.prepare([tracks.videos.first, tracks.audio]),
+        );
+      }
+    }
+    return true;
   }
 
   /// Gets ready for the first YouTube video before it is known which one
@@ -64,7 +79,9 @@ abstract final class NativeYoutube {
 
   /// On iOS the files of a video are played through a local server.
   static void _startProxy() {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
-    unawaited(ChunkProxyHost.instance.warmUp());
+    if (_usesProxy) unawaited(ChunkProxyHost.instance.warmUp());
   }
+
+  static bool get _usesProxy =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 }

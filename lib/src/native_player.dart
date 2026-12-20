@@ -543,43 +543,18 @@ class NativePlayer implements ValueListenable<NativePlayerValue> {
         for (final quality in streams.qualities) quality.url,
         ?streams.audioUrl,
       };
-      final adaptive = quality.hasAudio
-          ? const <YoutubeQuality>[]
-          : streams.adaptive(maxHeight);
-      if (adaptive.isNotEmpty) {
+      final tracks = streams.hlsTracks(maxHeight);
+      if (tracks != null) {
         // Picture and sound in separate files cut into fragments: AVPlayer
         // reads such a file from end to end before it shows anything. As an
         // HLS stream it starts at once, and can change the quality too.
-        // A light one first, so the first picture comes quickly.
-        final first = adaptive.firstWhere(
-          (q) => q.height <= 480,
-          orElse: () => adaptive.last,
-        );
         return {
           ...common,
           'uri': await proxy.playlist(
-            videos: [
-              for (final q in [first, ...adaptive.where((q) => q != first)])
-                ChunkedTrack(
-                  url: q.url,
-                  initEnd: q.index!.initEnd,
-                  indexStart: q.index!.start,
-                  indexEnd: q.index!.end,
-                  bitrate: q.bitrate,
-                  codecs: q.codecs,
-                  width: q.width,
-                  height: q.frameHeight,
-                  frameRate: q.frameRate,
-                ),
-            ],
-            audio: ChunkedTrack(
-              url: streams.audioUrl!,
-              initEnd: streams.audioIndex!.initEnd,
-              indexStart: streams.audioIndex!.start,
-              indexEnd: streams.audioIndex!.end,
-              bitrate: streams.audioBitrate,
-              codecs: streams.audioCodecs,
-            ),
+            videos: tracks.videos,
+            audio: tracks.audio,
+            // The proxy reads the first seconds ahead from there.
+            start: value.isLive ? Duration.zero : value.position,
           ),
           'audioUrl': null,
         };

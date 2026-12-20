@@ -1,3 +1,32 @@
+## 0.4.4
+
+YouTube videos start sooner.
+
+* iOS: the loopback proxy reads ahead of AVPlayer. The header and the list
+  of fragments of a file now come in one request instead of two, and the
+  first ten seconds of the sound and of the first video are read as soon as
+  the stream is opened, from where it starts. AVPlayer's requests for them,
+  which it makes one after the other, are answered from memory instead of
+  waiting for a round trip upstream each. At most 2 MB a file is read
+  ahead, and 24 MB for all of them; what could not be read ahead is read
+  when the player asks for it, as before.
+* iOS: `NativeYoutube.prefetch` also reads the first few kilobytes of the
+  files the video will be played from, which connects to their server
+  ahead of time. It takes the `maxHeight` the video will be opened with,
+  for one below 480.
+* iOS: the proxy keeps its connections to YouTube for a minute instead of
+  fifteen seconds; the next video usually comes from the same server.
+* iOS: an adaptive stream starts with the light resolution it lists first
+  (`startsOnFirstEligibleVariant`), not with one guessed from the network.
+* iOS: the position is reported as soon as the picture moves after playback
+  starts, instead of up to a quarter of a second later, at the next of the
+  four reports a second.
+* Android: playback starts once one second of the media has been read
+  instead of two and a half. After a stall it still waits for five
+  seconds, as before, so a slow network does not stop it again and again.
+* The example has a start-up timing harness:
+  `integration_test/startup_timing_test.dart`.
+
 ## 0.4.3
 
 * Keeps `package:flutter/material.dart`, which the latest Flutter marks

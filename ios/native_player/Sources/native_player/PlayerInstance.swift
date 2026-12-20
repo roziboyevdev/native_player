@@ -75,6 +75,8 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate,
   private var playRequested = false
   private var pendingSeek: CMTime?
   private var seekGeneration = 0
+  /// Bumped every time playback starts; see `reportFirstMove`.
+  private var startGeneration = 0
   private var pausedByInterruption = false
 
   // Picture-in-picture and background.
@@ -432,6 +434,10 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate,
   }
 
   private func attach(_ item: AVPlayerItem) {
+    // An adaptive stream starts with the first of its resolutions, which
+    // the stream lists first because it is light and comes quickly, not
+    // with one the player picks by a guess at the connection.
+    item.startsOnFirstEligibleVariant = true
     // The largest picture wanted, by its long side; adaptive streams only.
     if let side = (media?["maxResolution"] as? NSNumber)?.doubleValue, side > 0 {
       item.preferredMaximumResolution = CGSize(width: side, height: side)
@@ -647,6 +653,7 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate,
   }
 
   private func timeControlStatusChanged() {
+    if player.timeControlStatus == .playing { reportFirstMove() }
     if itemAttached { playRequested = player.timeControlStatus != .paused }
     changed()
   }
@@ -665,6 +672,28 @@ final class PlayerInstance: NSObject, AVPictureInPictureControllerDelegate,
       // at normal speed.
       if #unavailable(iOS 16.0) { player.rate = speed }
     }
+  }
+
+  /// The position is reported four times a second while the video plays,
+  /// so the first frames would go unreported for up to a quarter of a
+  /// second after playback started. Reported as soon as it moves instead.
+  private func reportFirstMove() {
+    startGeneration += 1
+    let generation = startGeneration
+    let from = player.currentTime()
+    func check(_ tries: Int) {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+        guard let self, !self.disposed, generation == self.startGeneration,
+          self.player.timeControlStatus == .playing
+        else { return }
+        if self.player.currentTime() > from {
+          self.emitState()
+        } else if tries > 0 {
+          check(tries - 1)
+        }
+      }
+    }
+    check(10)
   }
 
   private func itemEnded() {

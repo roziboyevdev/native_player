@@ -77,7 +77,11 @@ class ChunkProxy {
     this.chunkSize = defaultChunkSize,
     this.onRefused,
     this.refusalHold = const Duration(minutes: 2),
+    this.upstreamDelay = Duration.zero,
   });
+
+  /// Added before every request upstream, to stand in for a slow network.
+  final Duration upstreamDelay;
 
   /// Called when upstream refuses to hand a file out: the URL has expired,
   /// or that part of the file is withheld.
@@ -100,16 +104,39 @@ class ChunkProxy {
   /// Registered URLs kept for seeking; old ones are dropped first.
   static const _maxEntries = 256;
 
+  /// How much of a video [playlist] reads ahead of the player, from where
+  /// it starts: enough for AVPlayer to start without asking upstream.
+  static const readAheadTime = Duration(seconds: 10);
+
+  /// At most this much of one file is read ahead.
+  static const readAheadBytes = 2 * 1024 * 1024;
+
+  /// Bytes read ahead are kept for the most recent files, up to this much
+  /// for all of them together.
+  static const _maxAheadBytes = 24 * 1024 * 1024;
+
   /// The size of the ranges asked upstream.
   final int chunkSize;
 
   final HttpClient _client = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 10);
+    ..connectionTimeout = const Duration(seconds: 10)
+    // A connection that is kept costs nothing; a new one costs a few round
+    // trips before the first byte. The next video usually comes from the
+    // same server.
+    ..idleTimeout = const Duration(minutes: 1);
 
   /// Other apps on the device can reach the loopback interface too; without
   /// this in the path they get nothing.
   final String _secret = _randomSecret();
   final Map<int, _Entry> _entries = {};
+
+  /// The files with bytes read ahead, least recent first.
+  final Set<_File> _aheadFiles = <_File>{};
+
+  /// The headers and lists of fragments read by [prepare], by URL, least
+  /// recent first.
+  final Map<String, _Ahead> _prepared = {};
+  static const _maxPrepared = 32;
   int _nextId = 0;
   HttpServer? _server;
   Future<HttpServer>? _starting;
@@ -140,15 +167,19 @@ class ChunkProxy {
   /// with [audio], switching between the videos as the connection allows.
   /// The player starts with the first of them.
   ///
-  /// The lists of fragments of the sound and of the first video are read
-  /// at once, ahead of the player that will ask for them first; those of
-  /// the other videos, when their playlists are first opened.
+  /// The headers and lists of fragments of the sound and of the first
+  /// video are read at once, in one request each, ahead of the player that
+  /// will ask for them first, and so are their fragments from [start] on,
+  /// for [readAheadTime]: the player starts without waiting for a round
+  /// trip upstream for each of them. Those of the other videos are read
+  /// when their playlists are first opened.
   Future<String> playlist({
     required List<ChunkedTrack> videos,
     required ChunkedTrack audio,
+    Duration start = Duration.zero,
   }) async {
     final server = await _start();
-    final soundEntry = _Media(audio, _add(_File(audio.url)));
+    final soundEntry = _Media(audio, _add(_File(audio.url)), readFrom: start);
     final sound = _add(soundEntry);
     unawaited(_playlistOf(soundEntry));
     final lines = [
@@ -159,8 +190,13 @@ class ChunkProxy {
           'AUTOSELECT=YES,URI="$sound.m3u8"',
     ];
     for (final video in videos) {
-      final entry = _Media(video, _add(_File(video.url)));
-      if (identical(video, videos.first)) unawaited(_playlistOf(entry));
+      final first = identical(video, videos.first);
+      final entry = _Media(
+        video,
+        _add(_File(video.url)),
+        readFrom: first ? start : null,
+      );
+      if (first) unawaited(_playlistOf(entry));
       final codecs = [video.codecs, audio.codecs].nonNulls.join(',');
       lines
         ..add(
@@ -178,11 +214,29 @@ class ChunkProxy {
     return _address(server, _add(_Master('${lines.join('\n')}\n')));
   }
 
+  /// Reads the header and the list of fragments of each of [tracks] ahead
+  /// of a [playlist] with them, which then has them at once. Also opens
+  /// the connections to the server of the files, which the playlist then
+  /// does not wait for. Completes when they have been read; never throws.
+  Future<void> prepare(List<ChunkedTrack> tracks) async {
+    final reading = <Future<int>>[];
+    for (final track in tracks) {
+      if (_prepared.containsKey(track.url)) continue;
+      final head = _prepared[track.url] = _Ahead(0, track.indexEnd);
+      reading.add(_fill(track.url, head));
+    }
+    while (_prepared.length > _maxPrepared) {
+      _prepared.remove(_prepared.keys.first);
+    }
+    await reading.wait;
+  }
+
   int _add(_Entry entry) {
     final id = _nextId++;
     _entries[id] = entry;
     while (_entries.length > _maxEntries) {
-      _entries.remove(_entries.keys.first);
+      final dropped = _entries.remove(_entries.keys.first);
+      if (dropped is _File) _aheadFiles.remove(dropped);
     }
     return id;
   }
@@ -324,25 +378,41 @@ class ChunkProxy {
 
   /// The playlist of one file: its header, then each fragment as a range
   /// of bytes. Null when the list of fragments cannot be had.
+  ///
+  /// The file's header and the list sit next to each other at its start,
+  /// and are read in one request, which the player's request for the
+  /// header is then answered from.
   Future<String?> _mediaPlaylist(_Media media) async {
     final track = media.track;
     try {
       final file = _entries[media.file];
-      final upstream = await _get(track.url, track.indexStart, track.indexEnd);
-      if (upstream.statusCode != HttpStatus.partialContent) {
-        await upstream.drain<void>();
-        if (file is _File) _refused(file, 0, upstream.statusCode);
+      if (file is! _File) return null;
+      final prepared = _prepared.remove(track.url);
+      if (prepared != null && file.aheadAt(0) == null) {
+        file.ahead.add(prepared);
+        if (await prepared.bytes == null) file.ahead.remove(prepared);
+      }
+      final status = await _readAhead(file, [(0, track.indexEnd)]);
+      if (status != HttpStatus.partialContent) {
+        _refused(file, 0, status);
         return null;
       }
-      final index = BytesBuilder(copy: false);
-      await upstream.forEach(index.add);
+      final head = file.aheadAt(track.indexStart);
+      final bytes = await head?.bytes;
+      if (head == null || bytes == null) return null;
       final fragments = fragmentsOf(
-        index.takeBytes(),
+        Uint8List.sublistView(
+          bytes,
+          track.indexStart - head.start,
+          track.indexEnd - head.start + 1,
+        ),
         // What the list counts from: the byte after it.
         anchor: track.indexEnd + 1,
       );
       if (fragments == null) return null;
-      if (file is _File) file.fragments = fragments;
+      file.fragments = fragments;
+      final from = media.readFrom;
+      if (from != null) unawaited(_readAhead(file, _startOf(fragments, from)));
       return _playlistText(
         fragments,
         initLength: track.initEnd + 1,
@@ -350,6 +420,99 @@ class ChunkProxy {
       );
     } on Object {
       return null;
+    }
+  }
+
+  /// The byte ranges of the fragments that play from [from] on, for
+  /// [readAheadTime] and at most [readAheadBytes].
+  static List<(int, int)> _startOf(
+    List<ChunkedFragment> fragments,
+    Duration from,
+  ) {
+    final wanted = from.inMicroseconds / 1e6;
+    final ranges = <(int, int)>[];
+    var at = 0.0;
+    var seconds = 0.0;
+    var bytes = 0;
+    for (final fragment in fragments) {
+      final end = at + fragment.seconds;
+      at = end;
+      if (end <= wanted) continue;
+      ranges.add((fragment.offset, fragment.offset + fragment.size - 1));
+      seconds += fragment.seconds;
+      bytes += fragment.size;
+      if (seconds * Duration.microsecondsPerSecond >=
+              readAheadTime.inMicroseconds ||
+          bytes >= readAheadBytes) {
+        break;
+      }
+    }
+    return ranges;
+  }
+
+  /// Reads the byte [ranges] of [file] from upstream, one after the other
+  /// and each in pieces of at most [chunkSize], ahead of the player's
+  /// requests for them, which are answered from memory; a request that
+  /// comes while a piece is on its way waits for it. Answers the status of
+  /// the first piece that failed, or `206` when none did. What failed is
+  /// read again when the player asks for it.
+  Future<int> _readAhead(_File file, List<(int, int)> ranges) async {
+    final pieces = [
+      for (final (from, to) in ranges)
+        for (var at = from; at <= to; at += chunkSize)
+          if (file.aheadAt(at) == null) _Ahead(at, min(at + chunkSize - 1, to)),
+    ];
+    file.ahead.addAll(pieces);
+    _aheadFiles
+      ..remove(file)
+      ..add(file);
+    _trimAhead();
+    var status = HttpStatus.partialContent;
+    for (final piece in pieces) {
+      if (status == HttpStatus.partialContent && file.ahead.contains(piece)) {
+        status = await _fill(file.url, piece);
+      } else {
+        piece.complete(null);
+      }
+      if (status != HttpStatus.partialContent) file.ahead.remove(piece);
+    }
+    return status;
+  }
+
+  /// Reads [piece] of the file at [url] from upstream. Answers the status
+  /// upstream answered with, `502` when the connection failed.
+  Future<int> _fill(String url, _Ahead piece) async {
+    Uint8List? bytes;
+    var status = HttpStatus.badGateway;
+    try {
+      final upstream = await _get(url, piece.start, piece.end);
+      status = upstream.statusCode;
+      if (status == HttpStatus.partialContent) {
+        final read = BytesBuilder(copy: false);
+        await upstream.forEach(read.add);
+        if (read.length == piece.length) {
+          bytes = read.takeBytes();
+        } else {
+          status = HttpStatus.badGateway;
+        }
+      } else {
+        await upstream.drain<void>();
+      }
+    } on Object {
+      status = HttpStatus.badGateway;
+    }
+    piece.complete(bytes);
+    return status;
+  }
+
+  /// Forgets what was read ahead of the least recent files while there is
+  /// too much of it.
+  void _trimAhead() {
+    int total() => _aheadFiles.fold(0, (sum, file) => sum + file.aheadBytes);
+    while (_aheadFiles.length > 1 && total() > _maxAheadBytes) {
+      final oldest = _aheadFiles.first;
+      _aheadFiles.remove(oldest);
+      oldest.ahead.clear();
     }
   }
 
@@ -497,8 +660,31 @@ class ChunkProxy {
 
     var answered = false;
     try {
-      for (var from = start; from <= end; from += chunkSize) {
-        final to = (from + chunkSize - 1).clamp(from, end);
+      var from = start;
+      while (from <= end) {
+        // Read ahead: answered from memory.
+        final piece = file.aheadAt(from);
+        final bytes = await piece?.bytes;
+        if (piece != null && bytes != null) {
+          if (!answered) {
+            describe();
+            answered = true;
+          }
+          final to = min(end, piece.end);
+          response.add(
+            Uint8List.sublistView(
+              bytes,
+              from - piece.start,
+              to - piece.start + 1,
+            ),
+          );
+          from = to + 1;
+          continue;
+        }
+        // Up to what was read ahead, if that comes sooner.
+        var to = min(from + chunkSize - 1, end);
+        final next = file.aheadAfter(from);
+        if (next != null && next.start <= to) to = next.start - 1;
         final upstream = await _get(url, from, to);
         if (upstream.statusCode != HttpStatus.partialContent &&
             upstream.statusCode != HttpStatus.ok) {
@@ -533,6 +719,7 @@ class ChunkProxy {
         // seek, a video scrolled away). A dropped one stops taking data
         // without an error; nothing more is fetched for it.
         if (taken < to - from + 1) break;
+        from = to + 1;
       }
       await response.close();
     } on Object {
@@ -580,6 +767,9 @@ class ChunkProxy {
   }
 
   Future<HttpClientResponse> _get(String url, int from, int to) async {
+    if (upstreamDelay > Duration.zero) {
+      await Future<void>.delayed(upstreamDelay);
+    }
     final request = await _client.getUrl(Uri.parse(url));
     request.headers.set(HttpHeaders.rangeHeader, 'bytes=$from-$to');
     return request.close();
@@ -618,7 +808,13 @@ class ChunkProxyHost {
   void reportRefusal(String url, int status, {Duration? until}) =>
       _refusals.add((url: url, status: status, until: until));
 
-  ChunkProxy _newLocal() => ChunkProxy(onRefused: _refusals.add);
+  /// Added before every request the proxy makes upstream, to stand in for
+  /// a slow network. Set before the proxy first starts.
+  @visibleForTesting
+  static Duration debugUpstreamDelay = Duration.zero;
+
+  ChunkProxy _newLocal() =>
+      ChunkProxy(onRefused: _refusals.add, upstreamDelay: debugUpstreamDelay);
 
   /// Starts the proxy ahead of the first video that needs it. Never throws.
   Future<void> warmUp() async {
@@ -635,15 +831,27 @@ class ChunkProxyHost {
   /// The local URL that the player opens instead of [url].
   Future<String> wrap(String url) => _ask(url, (proxy) => proxy.wrap(url));
 
+  /// Reads the beginnings of [tracks] ahead of a [playlist] with them; see
+  /// [ChunkProxy.prepare]. Never throws.
+  Future<void> prepare(List<ChunkedTrack> tracks) async {
+    try {
+      await _ask(tracks, (proxy) => proxy.prepare(tracks).then((_) => ''));
+    } on Object {
+      // The playlist reads them itself.
+    }
+  }
+
   /// The local URL of an HLS stream of [videos] with [audio]; see
   /// [ChunkProxy.playlist].
   Future<String> playlist({
     required List<ChunkedTrack> videos,
     required ChunkedTrack audio,
+    Duration start = Duration.zero,
   }) => _ask((
     videos,
     audio,
-  ), (proxy) => proxy.playlist(videos: videos, audio: audio));
+    start.inMicroseconds,
+  ), (proxy) => proxy.playlist(videos: videos, audio: audio, start: start));
 
   Future<String> _ask(
     Object message,
@@ -687,21 +895,22 @@ class ChunkProxyHost {
         }
       }
     });
-    await Isolate.spawn(
-      _run,
+    await Isolate.spawn(_run, (
       answers.sendPort,
-      debugName: 'native_player chunk proxy',
-    );
+      debugUpstreamDelay.inMicroseconds,
+    ), debugName: 'native_player chunk proxy');
     return ready.future.timeout(const Duration(seconds: 5));
   }
 
-  static void _run(SendPort answers) {
+  static void _run((SendPort, int) setup) {
+    final (answers, delay) = setup;
     final proxy = ChunkProxy(
       onRefused: (refusal) => answers.send((
         refusal.url,
         refusal.status,
         refusal.until?.inMicroseconds,
       )),
+      upstreamDelay: Duration(microseconds: delay),
     );
     final requests = ReceivePort();
     answers.send(requests.sendPort);
@@ -712,8 +921,14 @@ class ChunkProxyHost {
         final url = switch (what) {
           true => await proxy.start().then((_) => ''),
           String() => await proxy.wrap(what),
-          (List<ChunkedTrack> videos, ChunkedTrack audio) =>
-            await proxy.playlist(videos: videos, audio: audio),
+          List<ChunkedTrack> tracks =>
+            await proxy.prepare(tracks).then((_) => ''),
+          (List<ChunkedTrack> videos, ChunkedTrack audio, int start) =>
+            await proxy.playlist(
+              videos: videos,
+              audio: audio,
+              start: Duration(microseconds: start),
+            ),
           _ => throw ArgumentError.value(what),
         };
         answers.send((request, url, null));
@@ -741,6 +956,31 @@ class _File extends _Entry {
   /// which status.
   (int, int)? refused;
 
+  /// Pieces read ahead of the player, or on their way.
+  final List<_Ahead> ahead = [];
+
+  int get aheadBytes => ahead.fold(0, (sum, piece) => sum + piece.length);
+
+  /// The piece read ahead with the byte at [offset].
+  _Ahead? aheadAt(int offset) {
+    for (final piece in ahead) {
+      if (piece.start <= offset && offset <= piece.end) return piece;
+    }
+    return null;
+  }
+
+  /// The first piece read ahead that starts after [offset].
+  _Ahead? aheadAfter(int offset) {
+    _Ahead? first;
+    for (final piece in ahead) {
+      if (piece.start > offset &&
+          (first == null || piece.start < first.start)) {
+        first = piece;
+      }
+    }
+    return first;
+  }
+
   /// The time at which the fragment with the byte at [offset] starts. Null
   /// when the fragments are not known.
   Duration? timeOf(int offset) {
@@ -755,14 +995,34 @@ class _File extends _Entry {
   }
 }
 
+/// Bytes from [start] to [end] of a file, read ahead of the player.
+class _Ahead {
+  _Ahead(this.start, this.end);
+
+  final int start;
+  final int end;
+  final Completer<Uint8List?> _read = Completer();
+
+  int get length => end - start + 1;
+
+  /// The bytes, or null when they could not be read.
+  Future<Uint8List?> get bytes => _read.future;
+
+  void complete(Uint8List? bytes) => _read.complete(bytes);
+}
+
 /// The playlist of one file's fragments, made when first asked for.
 class _Media extends _Entry {
-  _Media(this.track, this.file);
+  _Media(this.track, this.file, {this.readFrom});
 
   final ChunkedTrack track;
 
   /// The entry the fragments are read from.
   final int file;
+
+  /// Where the fragments are read ahead from, once they are known; null
+  /// for none.
+  final Duration? readFrom;
   Future<String?>? text;
 }
 

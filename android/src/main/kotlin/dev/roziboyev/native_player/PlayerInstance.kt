@@ -25,6 +25,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
@@ -76,6 +77,7 @@ internal class PlayerInstance(
         )
         .setHandleAudioBecomingNoisy(true)
         .setWakeMode(C.WAKE_MODE_NETWORK)
+        .setLoadControl(loadControl())
         .build()
 
     val textureId: Long get() = producer.id()
@@ -302,6 +304,22 @@ internal class PlayerInstance(
     // ---------------------------------------------------------------------
     // Media
     // ---------------------------------------------------------------------
+
+    /**
+     * Starts playing once a second of the media has been read, not the
+     * default two and a half: the first fragment of a video is enough to
+     * show it. After the picture stopped for want of data, five seconds are
+     * read again before it goes on, as by default, so that a slow network
+     * does not stop it again and again.
+     */
+    private fun loadControl() = DefaultLoadControl.Builder()
+        .setBufferDurationsMs(
+            DefaultLoadControl.DEFAULT_MIN_BUFFER_MS,
+            DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+            /* bufferForPlaybackMs= */ 1000,
+            DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS,
+        )
+        .build()
 
     private fun sourceOf(media: Map<*, *>): MediaSource {
         val headers = (media["headers"] as? Map<*, *>)
